@@ -4589,10 +4589,32 @@ if (postgres && process.env.HOST === '127.0.0.1' && process.env.TSD_INTERFACE &&
   });
 }
 
+// Optional signed Wi-Fi receiver for a single local warehouse. The standard
+// HTTP source and the tracking API keep their existing contracts.
+let signedUwb;
 if (process.env.HOST === '127.0.0.1') {
   const source = process.env.SCLAD_UWB_TAG_URL;
+  const signed = process.env.SCLAD_UWB_SIGNED_TAG;
+  let ranges = (_req, res) => res.json({ state: 'unconfigured', frame: null });
+  if (signed) {
+    const { companyId, ...options } = JSON.parse(signed);
+    if (!Number.isSafeInteger(companyId) || companyId <= 0 || source) {
+      throw new Error('Invalid warehouse or conflicting UWB sources');
+    }
+    const { createSignedTag } = await import('./uwbSignedTag.js');
+    signedUwb = createSignedTag(options);
+    ranges = (req, res) => {
+      res.set('Cache-Control', 'no-store');
+      if (Number(req.user.companyId) !== companyId) {
+        return res.json({ state: 'unconfigured', frame: null });
+      }
+      return res.json(signedUwb.snapshot());
+    };
+  } else if (source) {
+    ranges = pollLocalUwb(source);
+  }
   app.get('/api/uwb/ranges', authMiddleware, requirePermission('view_warehouse'),
-    source ? pollLocalUwb(source) : (_req, res) => res.json({ state: 'unconfigured', frame: null }));
+    ranges);
 }
 
 if (process.env.SCLAD_BUILTIN_UWB === '1' && process.env.HOST === '127.0.0.1') {
@@ -6689,6 +6711,7 @@ const httpServer = app.listen(PORT, listenHost, () => {
   console.log(`Сервер http://${listenHost}:${PORT}${existsSync(staticIndex) ? ' (+ статика из dist)' : ''}`);
 });
 
+if (signedUwb) httpServer.once('close', () => signedUwb.close());
 httpServer.on('error', (error) => {
   console.error('HTTP server failed:', error instanceof Error ? error.stack || error.message : error);
   logServerEvent('error', 'server.listen', 'HTTP server failed to start', {

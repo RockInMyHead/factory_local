@@ -1,0 +1,8 @@
+{
+  "name": "uwb-room",
+  "private": true,
+  "type": "commonjs",
+  "scripts": {
+    "test": "node --test test/geometry.test.cjs test/ranges.test.cjs test/demo.test.cjs"
+  }
+}

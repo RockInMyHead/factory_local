@@ -15,6 +15,9 @@ describe('UWB protocol and freshness',()=>{
   it('counts radio age, cached bridge age and elapsed browser time together',()=>{
     const sample={frame:{...frame(),received_at:100},receivedAt:102000};
     expect(freshRanges(sample,102000)).toHaveLength(4);
+    expect(freshRanges(sample,102000,1500)).toEqual([]);
+    expect(freshRanges({...sample,receivedAt:101000},101485,1500)).toHaveLength(4);
+    expect(freshRanges({...sample,receivedAt:101000},101500,1500)).toEqual([]);
     expect(freshRanges(sample,103000)).toEqual([]);
     expect(freshRanges({frame:{...frame(),connected:false},receivedAt:1000},1000)).toEqual([]);
     expect(freshRanges({frame:{...frame(),wifi_connected:false},receivedAt:1000},1000)).toEqual([]);

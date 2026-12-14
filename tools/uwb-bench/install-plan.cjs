@@ -1,0 +1,97 @@
+'use strict';
+const fs = require('node:fs');
+const path = require('node:path');
+const { isDeepStrictEqual: same } = require('node:util');
+const { addr, priv } = require('./lab.cjs');
+const { login, cfg, request } = require('./api.cjs');
+const { anchorLayout } = require('./bench-fix.cjs');
+const stand = require('./private/uwb.json');
+
+const roomId = 'uwb_bench_' + stand.tagId;
+const name = 'Стенд UWB · зона измерений';
+const key = roomId + ':0';
+// An extent for the survey drawing, not dimensions of the warehouse walls.
+const floorPlan = { width: 3.368, depth: 6.211, centerX: 0.934, centerZ: 2.3555 };
+const room = { id: roomId, name, floors: 1, floorPlan };
+const fields = ['shelves', 'pallets', 'boxes', 'items', 'floorZones', 'sceneObjects'];
+
+function createPlan() {
+  const { width, depth, centerX, centerZ } = floorPlan;
+  const positions = anchorLayout(stand);
+  const anchors = [21, 22, 23, 24].map(id => {
+    const { x, z } = positions[id];
+    if (!Number.isFinite(x) || !Number.isFinite(z) ||
+        Math.abs(x - centerX) > width / 2 || Math.abs(z - centerZ) > depth / 2)
+      throw Error('Anchor outside the surveyed area');
+    return { id, x: x === 0 ? 0 : x, z: z === 0 ? 0 : z, height: 0 };
+  });
+  return {
+    roomId, floorIndex: 0, width, depth, updatedAt: new Date().toISOString(),
+    elements: [{ id: 'uwb_survey_frame', kind: 'zone', zoneKind: 'free',
+      label: 'Зона измерений', x: centerX, z: centerZ, width, depth, rotation: 0 }],
+    uwbSurvey: { version: 1, tagId: stand.tagId, centerX, centerZ, tagHeight: 0, anchors },
+  };
+}
+
+async function install() {
+  if (addr !== 'http://127.0.0.1:3101' || !Number.isSafeInteger(stand.companyId) ||
+      stand.companyId <= 0 || !Number.isInteger(stand.tagId) || stand.tagId < 0 || stand.tagId > 255)
+    throw Error('Unexpected stand');
+  const plan = createPlan();
+  const { user, token } = await login('uwb', cfg.ui);
+  if (user.login !== 'uwb' || user.companyId !== stand.companyId || user.companyName !== 'Стенд UWB' ||
+      !(user.role === 'director' || user.permissions?.includes('edit_warehouse')))
+    throw Error('Unexpected tenant or insufficient permission');
+  const read = () => request('warehouse/state', token);
+  const before = await read();
+  const rooms = before.rooms ?? [];
+  const plans = before.warehouse2DPlans ?? {};
+  if (!Array.isArray(rooms) || !plans || typeof plans !== 'object' || Array.isArray(plans) ||
+      fields.some(k => !Array.isArray(before[k])) || !Number.isSafeInteger(before.clientSavedAt))
+    throw Error('Unexpected warehouse format');
+  const existing = plans[key];
+  if (existing && same(existing.uwbSurvey, plan.uwbSurvey) &&
+      existing.roomId === roomId && existing.floorIndex === 0 && rooms.some(r => r.id === roomId)) {
+    console.log(JSON.stringify({ result: 'already installed', key, survey: existing.uwbSurvey }));
+    return;
+  }
+  if (rooms.some(r => r.id === roomId || r.name === name) || Object.hasOwn(plans, key) ||
+      Object.values(plans).some(p => p?.roomId === roomId) ||
+      fields.some(k => before[k].some(row => row.roomId === roomId)))
+    throw Error('Room or plan conflict, no changes made');
+  if (!rooms.length && (fields.some(k => before[k].length) || Object.keys(plans).length || before.floorPlan))
+    throw Error('Unassigned warehouse data, no changes made');
+  const backup = path.join(priv, 'warehouse-before-uwb-' + Date.now() + '.json');
+  fs.writeFileSync(backup, JSON.stringify(before, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
+  if (!same(JSON.parse(fs.readFileSync(backup, 'utf8')), before)) throw Error('Snapshot backup mismatch');
+  console.log('Backup:', backup);
+
+  // Keep the active floor in its room when changing the default selection.
+  const oldRooms = rooms.map(r => r.id === before.activeRoomId && !r.floorPlan && before.floorPlan
+    ? { ...r, floorPlan: before.floorPlan } : r);
+  const next = {
+    ...before, rooms: [...oldRooms, room], floorPlan,
+    activeRoomId: roomId, activeFloorIndex: 0, warehouse2DPlans: { ...plans, [key]: plan },
+    clientSavedAt: Math.max(Date.now(), before.clientSavedAt + 1),
+  };
+  if (!same(before, await read())) throw Error('Warehouse changed during preparation, no changes made');
+  const reply = await fetch(addr + '/api/warehouse/state', {
+    method: 'PUT', redirect: 'error', signal: AbortSignal.timeout(10000),
+    headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+    body: JSON.stringify(next),
+  });
+  if (reply.status === 409) throw Error('Concurrent update rejected. No retry performed.');
+  if (reply.status !== 200 || !(await reply.json()).ok)
+    throw Error('Save failed, HTTP ' + reply.status + '. Verify the warehouse before retrying.');
+  const saved = await read();
+  if (saved.activeRoomId !== roomId || saved.activeFloorIndex !== 0 ||
+      !same(saved.warehouse2DPlans, next.warehouse2DPlans) || !same(saved.rooms, next.rooms) ||
+      !same(saved.floorPlan, floorPlan) || fields.some(k => !same(saved[k], before[k])))
+    throw Error('Warehouse read-back mismatch. Check the backup and current state.');
+  console.log(JSON.stringify({ result: 'installed', key, name, floorPlan, survey: plan.uwbSurvey }));
+}
+
+if (require.main === module) install().catch(error => {
+  console.error(error.message.slice(0, 170));
+  process.exitCode = 1;
+});

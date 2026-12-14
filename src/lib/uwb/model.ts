@@ -1,4 +1,5 @@
 import type { Warehouse2DPlan, WarehouseSnapshot } from '@/store/warehouseStore';
+import { solveRanges } from './rangeFit.ts';
 export type Anchor = {
     id: number;
     x: number;
@@ -9,9 +10,11 @@ export type Range = {
     anchor_id: number;
     m: number;
     age_ms: number;
+    seq?: number;
 };
 export type Frame = {
     tag_id: number;
+    boot?: string;
     role?: string;
     firmware?: string;
     wifi_connected: boolean;
@@ -61,14 +64,28 @@ export function parseFrame(value: unknown): Frame {
         firmware: typeof v.firmware === 'string' ? v.firmware : undefined, role: typeof v.role === 'string' ? v.role : undefined,
         received_at: typeof v.received_at === 'number' && Number.isFinite(v.received_at) ? v.received_at : undefined };
 }
-export function freshRanges(sample: Sample | null, now: number) {
+export function freshRanges(sample: Sample | null, now: number, maxAgeMs = 3000) {
     if (!sample || !sample.frame.wifi_connected || sample.frame.connected === false)
         return [];
     // A bridge may return a cached response. Include its receive time, not only the browser fetch time.
     const transportAge = sample.frame.received_at === undefined ? 0 : Math.max(0, sample.receivedAt - sample.frame.received_at * 1000);
-    return sample.frame.ranges.filter(r => r.age_ms + transportAge + Math.max(0, now - sample.receivedAt) < 3000);
+    return sample.frame.ranges.filter(r => r.age_ms + transportAge + Math.max(0, now - sample.receivedAt) < maxAgeMs);
 }
-export function locate(anchors: Anchor[], ranges: Range[], tagZ: number): Position | null {
+export function locate(anchors: Anchor[], ranges: Range[], tagZ: number, benchSweep = false): Position | null {
+    if (benchSweep) {
+        if (anchors.length !== 4 || ranges.length !== 4 || !Number.isFinite(tagZ)) return null;
+        const ages = ranges.map(r => r.age_ms);
+        if (ages.some(ms => !Number.isFinite(ms) || ms < 0 || ms > 1500) ||
+            Math.max(...ages) - Math.min(...ages) > 155) return null;
+        const circles = [];
+        for (const a of anchors) {
+            const v = ranges.find(r => r.anchor_id === a.id);
+            if (!v || !(v.m > 0) || v.m < Math.abs(a.z - tagZ)) return null;
+            circles.push({id:a.id, x:a.x, y:a.y, m:v.m, r:Math.sqrt(v.m**2 - (a.z - tagZ)**2)});
+        }
+        const fit = solveRanges(circles);
+        return fit ? {x:fit.x, y:fit.y, rms:fit.rms, anchors:4, approximate:fit.rms > .2} : null;
+    }
     const rows = anchors.flatMap(a => { const r = ranges.find(r => r.anchor_id === a.id); return r ? [{ ...a, m: r.m, r2: Math.max(0, r.m ** 2 - (a.z - tagZ) ** 2) }] : []; });
     if (rows.length < 3 || !Number.isFinite(tagZ))
         return null;
@@ -150,7 +167,31 @@ export function initialPlanKey(state: PlanState) { return planChoices(state).fin
 export function planBounds(plan: Warehouse2DPlan) {
     // Same metres and rotation as the editor; include rotated wall endpoints in the viewport.
     const points = plan.elements.flatMap(e => { const c = Math.cos(e.rotation || 0), s = Math.sin(e.rotation || 0); return [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([x, y]) => [e.x + x * e.width / 2 * c - y * e.depth / 2 * s, e.z + x * e.width / 2 * s + y * e.depth / 2 * c]); });
-    return { minX: Math.min(-plan.width / 2, ...points.map(p => p[0])), maxX: Math.max(plan.width / 2, ...points.map(p => p[0])), minZ: Math.min(-plan.depth / 2, ...points.map(p => p[1])), maxZ: Math.max(plan.depth / 2, ...points.map(p => p[1])) };
+    const survey = plan.uwbSurvey;
+    const cx = survey?.version === 1 && Number.isFinite(survey.centerX) ? survey.centerX : 0;
+    const cz = survey?.version === 1 && Number.isFinite(survey.centerZ) ? survey.centerZ : 0;
+    return { minX: Math.min(cx-plan.width / 2, ...points.map(p => p[0])), maxX: Math.max(cx+plan.width / 2, ...points.map(p => p[0])), minZ: Math.min(cz-plan.depth / 2, ...points.map(p => p[1])), maxZ: Math.max(cz+plan.depth / 2, ...points.map(p => p[1])) };
+}
+// Shared measurements are stored with the plan in drawing coordinates (X, Z).
+// The editor uses metres from the lower left and calls vertical height Z.
+export function surveyedLayout(plan: Warehouse2DPlan, bounds = planBounds(plan)): Layout | null {
+    const survey = plan.uwbSurvey;
+    if (survey?.version !== 1 || !Number.isInteger(survey.tagId) ||
+        !Array.isArray(survey.anchors) || survey.anchors.length < 3) return null;
+    try {
+        return readLayout({
+            ...emptyLayout(), tagHeight: survey.tagHeight,
+            anchors: survey.anchors.map(a => ({
+                id: a.id, ...fromDrawing(a.x, a.z, bounds), z: a.height
+            }))
+        });
+    } catch { return null; }
+}
+
+export function frameKey(frame: Frame) {
+    if (frame.boot && frame.ranges.every(r => Number.isInteger(r.seq)))
+        return [frame.tag_id, frame.boot, ...frame.ranges.map(r => r.anchor_id + '/' + r.seq).sort()].join(':');
+    return frame.received_at === undefined ? null : String(frame.received_at);
 }
 export function toDrawing(x: number, y: number, b: ReturnType<typeof planBounds>) { return { x: b.minX + x, z: b.maxZ - y }; }
 export function fromDrawing(x: number, z: number, b: ReturnType<typeof planBounds>) { return { x: x - b.minX, y: b.maxZ - z }; }

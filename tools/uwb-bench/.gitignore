@@ -1,0 +1,9 @@
+/private/
+/measurements/
+/pg/
+/uwb.json
+*.key
+*.log
+*.exe
+*.zip
+*.tgz
