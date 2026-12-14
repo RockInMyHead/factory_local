@@ -1,0 +1,113 @@
+.subscription-admin {
+  display: grid;
+  gap: 20px;
+  max-width: 1120px;
+  font-size: 14px;
+}
+
+.subscription-admin__panel {
+  min-width: 0;
+  padding: clamp(16px, 3vw, 28px);
+  border: 1px solid #ccdaed;
+  border-radius: 16px;
+  background: #fafcff;
+}
+
+.subscription-admin__intro { margin-bottom: 20px; }
+.subscription-admin__intro h2 { margin: 0 0 6px; font-size: 21px; font-weight: 750; }
+.subscription-admin__intro p, .subscription-admin__note { color: #526989; line-height: 1.5; }
+.subscription-admin__note { margin: 10px 0 0; font-size: 13px; }
+
+.subscription-admin__filters,
+.subscription-admin__companies,
+.subscription-admin__account-fields,
+.subscription-admin__account-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: end;
+}
+
+.subscription-admin__companies,
+.subscription-admin__account-actions { justify-content: space-between; }
+
+.subscription-admin label {
+  display: grid;
+  gap: 6px;
+  font-weight: 650;
+}
+
+.subscription-admin :is(input:not([type="checkbox"]), select) {
+  min-width: 0;
+  max-width: 100%;
+  min-height: 40px;
+  padding: 7px 11px;
+  border: 1px solid #ccdaed;
+  border-radius: 8px;
+  background: white;
+  color: #263e66;
+  font: inherit;
+  font-weight: 500;
+}
+
+.subscription-admin button { min-height: 40px; border-radius: 8px; }
+.subscription-admin button[type="submit"] { background: #2f6fb3; color: #fff; }
+.subscription-admin button[type="submit"]:hover { background: #265c96; }
+.subscription-admin button[type="button"] { background: white; color: #263e66; border-color: #ccdaed; }
+
+.subscription-admin__state,
+.subscription-admin__table {
+  margin-top: 18px;
+  border: 1px solid #d8e3f2;
+  border-radius: 10px;
+  background: #f1f6fd;
+}
+.subscription-admin__state { padding: 14px 16px; color: #405a7f; }
+.subscription-admin__state button { margin-top: 8px; }
+.subscription-admin [role="status"], .subscription-admin p[role="alert"] { margin-top: 12px; }
+
+.subscription-admin table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.subscription-admin :is(th, td) { padding: 10px 14px; text-align: left; line-height: 1.35; }
+.subscription-admin thead { color: #405a7f; }
+.subscription-admin tbody tr { border-top: 1px solid #d8e3f2; background: white; }
+.subscription-admin tbody th { font-weight: 600; }
+.subscription-admin tbody tr:last-child :first-child { border-bottom-left-radius: 10px; }
+.subscription-admin tbody tr:last-child :last-child { border-bottom-right-radius: 10px; }
+
+.subscription-admin__account, .subscription-admin__inactive { border-top: 1px solid #d8e3f2; }
+.subscription-admin__inactive { margin-top: 18px; }
+.subscription-admin summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 0;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.subscription-admin summary::-webkit-details-marker { display: none; }
+.subscription-admin summary:focus-visible { outline: 2px solid #397fc8; outline-offset: 2px; }
+.subscription-admin summary > svg { flex: none; margin-left: auto; }
+.subscription-admin details[open] > summary > svg { transform: rotate(180deg); }
+.subscription-admin summary small { display: block; margin-top: 3px; color: #526989; }
+.subscription-admin__badge {
+  margin-left: auto;
+  padding: 4px 8px;
+  border-radius: 8px;
+  background: #e9f1fc;
+  color: #315984;
+  font-size: 12px;
+  text-align: center;
+}
+.subscription-admin__account summary > svg { margin-left: 0; }
+.subscription-admin__account form { padding: 12px 0 16px; }
+.subscription-admin__account-fields > * { flex: 1 1 180px; min-width: 0; }
+.subscription-admin__account-fields select { width: 100%; margin-top: 6px; }
+.subscription-admin__account-actions { align-items: center; margin-top: 14px; }
+.subscription-admin__account-actions label { display: flex; align-items: center; }
+.subscription-admin__inactive li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px 16px; padding: 8px 0; overflow-wrap: anywhere; }
+.subscription-admin__inactive li > :last-child { color: #526989; }
+
+@media (max-width: 650px) {
+  .subscription-admin :is(th, td) { padding: 8px 6px; font-size: 12px; }
+  .subscription-admin__companies label { width: 100%; }
+}

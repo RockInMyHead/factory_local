@@ -1,0 +1,1165 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>🖨 Print Test — Умный склад</title>
+<style>
+  :root {
+    --bg: #0f172a;
+    --bg2: #1e293b;
+    --bg3: #334155;
+    --fg: #f1f5f9;
+    --fg2: #94a3b8;
+    --accent: #3b82f6;
+    --accent2: #60a5fa;
+    --green: #22c55e;
+    --red: #ef4444;
+    --yellow: #eab308;
+    --border: #334155;
+    --radius: 8px;
+    --shadow: 0 4px 24px rgba(0,0,0,.4);
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: system-ui, -apple-system, Segoe UI, sans-serif;
+    background: var(--bg);
+    color: var(--fg);
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+  }
+
+  /* Header */
+  .header {
+    background: var(--bg2);
+    border-bottom: 1px solid var(--border);
+    padding: 16px 24px;
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    flex-wrap: wrap;
+  }
+  .header h1 { font-size: 20px; font-weight: 700; }
+  .header .status {
+    margin-left: auto;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+    color: var(--fg2);
+  }
+  .status-dot {
+    width: 10px; height: 10px; border-radius: 50%;
+    display: inline-block;
+  }
+  .status-dot.online { background: var(--green); box-shadow: 0 0 8px var(--green); }
+  .status-dot.offline { background: var(--red); }
+
+  /* Tabs */
+  .tabs {
+    display: flex;
+    gap: 0;
+    background: var(--bg2);
+    border-bottom: 1px solid var(--border);
+    padding: 0 16px;
+    overflow-x: auto;
+    flex-shrink: 0;
+  }
+  .tab-btn {
+    padding: 12px 20px;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--fg2);
+    background: none;
+    border: none;
+    border-bottom: 2px solid transparent;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: .15s;
+  }
+  .tab-btn:hover { color: var(--fg); background: var(--bg3); }
+  .tab-btn.active {
+    color: var(--accent2);
+    border-bottom-color: var(--accent);
+  }
+
+  /* Content */
+  .content {
+    padding: 24px;
+    flex: 1;
+    overflow-y: auto;
+    max-width: 1400px;
+    margin: 0 auto;
+    width: 100%;
+  }
+  .tab-panel { display: none; }
+  .tab-panel.active { display: block; }
+
+  /* Cards */
+  .card {
+    background: var(--bg2);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 20px;
+    margin-bottom: 16px;
+  }
+  .card h2 { font-size: 16px; margin-bottom: 12px; font-weight: 700; }
+  .card h3 { font-size: 14px; margin-bottom: 8px; font-weight: 600; color: var(--fg2); }
+
+  /* Forms */
+  .form-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
+    gap: 12px;
+    margin-bottom: 16px;
+  }
+  .form-group { display: flex; flex-direction: column; gap: 4px; }
+  .form-group label { font-size: 12px; font-weight: 600; color: var(--fg2); text-transform: uppercase; letter-spacing: .5px; }
+  .form-group input, .form-group textarea, .form-group select {
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 8px 12px;
+    color: var(--fg);
+    font-size: 13px;
+    font-family: inherit;
+  }
+  .form-group textarea { font-family: 'Cascadia Code', 'Fira Code', ui-monospace, monospace; resize: vertical; min-height: 60px; }
+  .form-group input:focus, .form-group textarea:focus { outline: none; border-color: var(--accent); }
+
+  /* Buttons */
+  .btn {
+    padding: 8px 16px;
+    border: none;
+    border-radius: 6px;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: .15s;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .btn-primary { background: var(--accent); color: #fff; }
+  .btn-primary:hover { background: #2563eb; }
+  .btn-green { background: var(--green); color: #fff; }
+  .btn-green:hover { background: #16a34a; }
+  .btn-red { background: var(--red); color: #fff; }
+  .btn-red:hover { background: #dc2626; }
+  .btn-outline {
+    background: transparent;
+    border: 1px solid var(--border);
+    color: var(--fg2);
+  }
+  .btn-outline:hover { border-color: var(--fg2); color: var(--fg); }
+  .btn-sm { padding: 4px 10px; font-size: 12px; }
+
+  /* Code blocks */
+  pre, code {
+    font-family: 'Cascadia Code', 'Fira Code', ui-monospace, monospace;
+  }
+  .code-block {
+    background: #020617;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 12px 16px;
+    font-size: 12px;
+    line-height: 1.6;
+    overflow-x: auto;
+    white-space: pre-wrap;
+    word-break: break-all;
+    max-height: 400px;
+    overflow-y: auto;
+  }
+  .code-block .line-number {
+    color: #475569;
+    user-select: none;
+    margin-right: 16px;
+  }
+
+  /* Preview */
+  .preview-box {
+    background: #fff;
+    border-radius: 6px;
+    padding: 16px;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    min-height: 100px;
+    border: 2px dashed var(--border);
+  }
+  .preview-box canvas, .preview-box img {
+    max-width: 100%;
+    border-radius: 4px;
+  }
+
+  /* Log */
+  .log { margin-top: 12px; }
+  .log-entry {
+    padding: 6px 10px;
+    font-size: 12px;
+    font-family: ui-monospace, monospace;
+    border-left: 3px solid var(--border);
+    margin-bottom: 4px;
+    background: rgba(0,0,0,.2);
+    border-radius: 0 4px 4px 0;
+  }
+  .log-entry.success { border-left-color: var(--green); }
+  .log-entry.error { border-left-color: var(--red); }
+  .log-entry.info { border-left-color: var(--accent); }
+
+  /* Grid helpers */
+  .flex { display: flex; }
+  .flex-col { flex-direction: column; }
+  .gap-2 { gap: 8px; }
+  .gap-4 { gap: 16px; }
+  .items-center { align-items: center; }
+  .justify-between { justify-content: space-between; }
+  .mt-2 { margin-top: 8px; }
+  .mt-4 { margin-top: 16px; }
+  .mb-2 { margin-bottom: 8px; }
+  .mb-4 { margin-bottom: 16px; }
+  .w-full { width: 100%; }
+  .text-xs { font-size: 12px; }
+  .text-sm { font-size: 13px; }
+  .text-muted { color: var(--fg2); }
+
+  /* Print history */
+  .print-item {
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 12px;
+    margin-bottom: 8px;
+    display: flex;
+    gap: 16px;
+    align-items: flex-start;
+  }
+  .print-item img {
+    width: 120px;
+    height: auto;
+    border-radius: 4px;
+    flex-shrink: 0;
+  }
+  .print-item .info { flex: 1; min-width: 0; }
+  .print-item .info .title { font-weight: 600; font-size: 13px; }
+  .print-item .info .meta { font-size: 11px; color: var(--fg2); margin-top: 4px; }
+  .print-item .info .meta span { margin-right: 12px; }
+  .print-item .actions { flex-shrink: 0; }
+
+  .badge {
+    display: inline-block;
+    padding: 2px 8px;
+    border-radius: 99px;
+    font-size: 11px;
+    font-weight: 600;
+  }
+  .badge-raw { background: #7c3aed33; color: #a78bfa; }
+  .badge-png { background: #0891b233; color: #22d3ee; }
+
+  @media (max-width: 768px) {
+    .form-grid { grid-template-columns: 1fr; }
+    .header { flex-direction: column; align-items: flex-start; }
+    .header .status { margin-left: 0; }
+    .tabs { padding: 0 8px; }
+    .tab-btn { padding: 10px 14px; font-size: 12px; }
+    .content { padding: 16px; }
+  }
+</style>
+</head>
+<body>
+
+<div class="header">
+  <h1>🖨 Print Test — Умный склад</h1>
+  <div class="status">
+    <span class="status-dot offline" id="statusDot"></span>
+    <span id="statusText">Проверка соединения...</span>
+  </div>
+</div>
+
+<div class="tabs" id="tabs">
+  <button class="tab-btn active" data-tab="tspl">TSPL</button>
+  <button class="tab-btn" data-tab="label">Этикетка</button>
+  <button class="tab-btn" data-tab="template">Шаблон</button>
+  <button class="tab-btn" data-tab="bridge">Print Bridge</button>
+  <button class="tab-btn" data-tab="raw">RAW принтер</button>
+  <button class="tab-btn" data-tab="history">История</button>
+</div>
+
+<div class="content">
+  <!-- ===== TAB: TSPL ===== -->
+  <div class="tab-panel active" id="panel-tspl">
+    <div class="card">
+      <h2>Генератор TSPL команд</h2>
+      <div class="form-grid">
+        <div class="form-group">
+          <label>Заголовок</label>
+          <input id="tspl-title" value="Open-Factory.ru" />
+        </div>
+        <div class="form-group">
+          <label>Подзаголовок</label>
+          <input id="tspl-subtitle" value="QR этикетка" />
+        </div>
+        <div class="form-group">
+          <label>QR значение</label>
+          <input id="tspl-qr" value="https://open-factory.ru/item/PAL-001" />
+        </div>
+        <div class="form-group">
+          <label>Футер</label>
+          <input id="tspl-footer" value="open-factory.ru" />
+        </div>
+      </div>
+      <div class="flex gap-2">
+        <button class="btn btn-primary" onclick="buildTspl()">Построить TSPL</button>
+        <button class="btn btn-green" onclick="copyTspl()">Копировать</button>
+        <button class="btn btn-outline" onclick="downloadTspl()">Скачать .tspl</button>
+        <button class="btn btn-outline" onclick="sendRawTspl()">Отправить на RAW принтер</button>
+      </div>
+    </div>
+    <div class="card">
+      <div class="flex justify-between items-center mb-2">
+        <h2 style="margin:0">Сгенерированная TSPL команда</h2>
+        <span class="text-xs text-muted" id="tspl-size"></span>
+      </div>
+      <pre class="code-block" id="tspl-output">// Нажмите «Построить TSPL»</pre>
+    </div>
+  </div>
+
+  <!-- ===== TAB: Этикетка ===== -->
+  <div class="tab-panel" id="panel-label">
+    <div class="card">
+      <h2>Рендер PNG этикетки</h2>
+      <p class="text-sm text-muted mb-2">Генерирует PNG-изображение этикетки с QR-кодом для печати на принтере</p>
+      <div class="form-grid">
+        <div class="form-group">
+          <label>Товар / Название</label>
+          <input id="label-title" value="Подшипники SKF 6205-2RS" />
+        </div>
+        <div class="form-group">
+          <label>QR значение</label>
+          <input id="label-qr" value="https://open-factory.ru/item/PAL-001" />
+        </div>
+      </div>
+      <div class="flex gap-2 mb-4">
+        <button class="btn btn-primary" onclick="renderLabel()">Сгенерировать этикетку</button>
+        <button class="btn btn-green" onclick="printLabelImage()">Отправить на Print Bridge</button>
+        <button class="btn btn-outline" onclick="downloadLabelPng()">Скачать PNG</button>
+      </div>
+      <div class="preview-box" id="label-preview">
+        <span class="text-muted text-sm">Нажмите «Сгенерировать этикетку» для предпросмотра</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===== TAB: Шаблон ===== -->
+  <div class="tab-panel" id="panel-template">
+    <div class="card">
+      <h2>Шаблон этикетки</h2>
+      <div class="form-grid">
+        <div class="form-group">
+          <label>Ширина (мм)</label>
+          <input id="tmpl-width" type="number" value="60" />
+        </div>
+        <div class="form-group">
+          <label>Высота (мм)</label>
+          <input id="tmpl-height" type="number" value="30" />
+        </div>
+      </div>
+      <div class="flex gap-2 mb-4">
+        <button class="btn btn-primary" onclick="renderTemplate()">Рендер шаблона</button>
+        <button class="btn btn-outline" onclick="resetTemplate()">Сбросить</button>
+      </div>
+      <div class="preview-box" id="template-preview">
+        <span class="text-muted text-sm">Нажмите «Рендер шаблона» для предпросмотра</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===== TAB: Print Bridge API ===== -->
+  <div class="tab-panel" id="panel-bridge">
+    <div class="card">
+      <h2>Проверка соединения с Print Bridge</h2>
+      <div class="flex gap-2 wrap">
+        <button class="btn btn-primary" onclick="testHealth()">GET /health</button>
+        <button class="btn btn-outline" onclick="testPrinters()">GET /printers</button>
+        <button class="btn btn-outline" onclick="testRawCheck()">GET /raw/check</button>
+      </div>
+      <div class="mt-4">
+        <h3>Адрес агента</h3>
+        <div class="form-grid">
+          <div class="form-group">
+            <label>Хост</label>
+            <input id="bridge-host" value="http://127.0.0.1:37931" />
+          </div>
+          <div class="form-group">
+            <label>IP RAW принтера (для check)</label>
+            <input id="bridge-raw-ip" placeholder="192.168.1.50" />
+          </div>
+          <div class="form-group">
+            <label>Порт RAW</label>
+            <input id="bridge-raw-port" value="9100" />
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="card">
+      <h2>Результат</h2>
+      <pre class="code-block" id="bridge-output">// Нажмите одну из кнопок выше</pre>
+    </div>
+    <div class="log" id="bridge-log"></div>
+  </div>
+
+  <!-- ===== TAB: RAW принтер ===== -->
+  <div class="tab-panel" id="panel-raw">
+    <div class="card">
+      <h2>RAW печать (TSPL по TCP)</h2>
+      <div class="form-grid">
+        <div class="form-group">
+          <label>IP адрес принтера</label>
+          <input id="raw-ip" placeholder="192.168.1.50" />
+        </div>
+        <div class="form-group">
+          <label>Порт</label>
+          <input id="raw-port" value="9100" />
+        </div>
+        <div class="form-group">
+          <label>Заголовок</label>
+          <input id="raw-title" value="Open-Factory TEST" />
+        </div>
+      </div>
+      <div class="flex gap-2">
+        <button class="btn btn-outline" onclick="checkRawPrinter()">Проверить соединение</button>
+        <button class="btn btn-primary" onclick="sendRawPrint()">Отправить тестовую TSPL</button>
+      </div>
+    </div>
+    <div class="card">
+      <h2>Результат</h2>
+      <pre class="code-block" id="raw-output">// Введите IP RAW принтера</pre>
+    </div>
+    <div class="log" id="raw-log"></div>
+  </div>
+
+  <!-- ===== TAB: История ===== -->
+  <div class="tab-panel" id="panel-history">
+    <div class="card">
+      <div class="flex justify-between items-center mb-2">
+        <h2 style="margin:0">История печати</h2>
+        <div class="flex gap-2">
+          <button class="btn btn-outline btn-sm" onclick="loadPrintHistory()">Обновить</button>
+          <button class="btn btn-red btn-sm" onclick="clearPrintHistory()">Очистить</button>
+        </div>
+      </div>
+      <p class="text-sm text-muted mb-4">Все отправленные на Print Bridge задания сохраняются на сервере</p>
+      <div id="history-list">
+        <span class="text-muted text-sm">История пуста</span>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+// ===================================================================
+// UTILITIES
+// ===================================================================
+const BRIDGE_URL = 'http://127.0.0.1:37931';
+let qrImageData = null; // текущая сгенерированная PNG этикетка (base64)
+let generatedTspl = '';
+let labelCanvas = null;
+
+function $(id) { return document.getElementById(id); }
+function escapeHtml(v) { return String(v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
+
+function addLog(containerId, message, type = 'info') {
+  const el = document.createElement('div');
+  el.className = `log-entry ${type}`;
+  el.textContent = `[${new Date().toLocaleTimeString('ru-RU')}] ${message}`;
+  const container = $(containerId);
+  container.appendChild(el);
+  container.scrollTop = container.scrollHeight;
+}
+
+function roundRect(ctx, x, y, w, h, r) {
+  const radius = Math.min(r, w/2, h/2);
+  ctx.beginPath();
+  ctx.moveTo(x+radius, y);
+  ctx.arcTo(x+w, y, x+w, y+h, radius);
+  ctx.arcTo(x+w, y+h, x, y+h, radius);
+  ctx.arcTo(x, y+h, x, y, radius);
+  ctx.arcTo(x, y, x+w, y, radius);
+  ctx.closePath();
+}
+
+// ===================================================================
+// TABS
+// ===================================================================
+document.querySelectorAll('.tab-btn').forEach(btn => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+    document.querySelectorAll('.tab-panel').forEach(p => p.classList.remove('active'));
+    btn.classList.add('active');
+    $(`panel-${btn.dataset.tab}`).classList.add('active');
+  });
+});
+
+// ===================================================================
+// SERVER STATUS
+// ===================================================================
+async function checkServerStatus() {
+  try {
+    const res = await fetch(`${BRIDGE_URL}/health`);
+    const data = await res.json();
+    const dot = $('statusDot');
+    if (data.ok) {
+      dot.className = 'status-dot online';
+      $('statusText').textContent = `🟢 Print Bridge MOCK v${data.version} | ${data.printers?.length || 0} принтеров`;
+    } else {
+      dot.className = 'status-dot offline';
+      $('statusText').textContent = '⚪ Сервер не отвечает';
+    }
+  } catch {
+    const dot = $('statusDot');
+    dot.className = 'status-dot offline';
+    $('statusText').textContent = '🔴 Сервер недоступен (запустите node tools/print-test-server/server.js)';
+  }
+}
+
+// ===================================================================
+// TSPL GENERATOR
+// ===================================================================
+function buildTspl(input) {
+  const title = input?.title || $('tspl-title').value || 'Open-Factory.ru';
+  const subtitle = input?.subtitle || $('tspl-subtitle').value || 'QR этикетка';
+  const qrValue = input?.qrValue || $('tspl-qr').value || 'https://open-factory.ru';
+  const footer = input?.footer || $('tspl-footer').value || 'open-factory.ru';
+
+  // Экранирование (как в tsplLabel.ts)
+  const esc = v => String(v||'').replace(/"/g, "'").replace(/[\r\n\t]+/g,' ').trim();
+  const t = esc(title).slice(0, 28);
+  const s = esc(subtitle).slice(0, 30);
+  const q = esc(qrValue).slice(0, 700);
+  const f = esc(footer).slice(0, 32);
+
+  generatedTspl = [
+    'SIZE 60 mm,30 mm',
+    'GAP 2 mm,0 mm',
+    'DENSITY 8',
+    'SPEED 3',
+    'DIRECTION 1',
+    'CLS',
+    'BOX 12,12,468,228,2',
+    `TEXT 28,32,"3",0,1,1,"${t}"`,
+    `TEXT 28,78,"2",0,1,1,"${s}"`,
+    `QRCODE 316,34,L,4,A,0,"${q}"`,
+    `TEXT 28,186,"1",0,1,1,"${f}"`,
+    'PRINT 1',
+    '',
+  ].join('\r\n');
+
+  const output = $('tspl-output');
+  // Показываем с номерами строк
+  const lines = generatedTspl.split('\n');
+  output.innerHTML = lines.map((line, i) =>
+    `<span class="line-number">${String(i+1).padStart(2)}</span>${escapeHtml(line)}`
+  ).join('\n');
+  $('tspl-size').textContent = `${generatedTspl.length} байт, ${lines.length} строк`;
+  addLog('bridge-log', `TSPL команда сгенерирована (${generatedTspl.length} байт)`, 'success');
+  return generatedTspl;
+}
+
+function copyTspl() {
+  if (!generatedTspl) { buildTspl(); }
+  navigator.clipboard.writeText(generatedTspl).then(() => {
+    addLog('bridge-log', 'TSPL скопирован в буфер обмена', 'success');
+  }).catch(() => {
+    // Fallback
+    const ta = document.createElement('textarea');
+    ta.value = generatedTspl;
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand('copy');
+    ta.remove();
+    addLog('bridge-log', 'TSPL скопирован (fallback)', 'success');
+  });
+}
+
+function downloadTspl() {
+  if (!generatedTspl) { buildTspl(); }
+  const blob = new Blob([generatedTspl], { type: 'text/plain;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `label_${Date.now()}.tspl`;
+  a.click();
+  URL.revokeObjectURL(url);
+  addLog('bridge-log', 'TSPL файл скачан', 'info');
+}
+
+function sendRawTspl() {
+  const ip = $('raw-ip').value.trim();
+  if (!ip) {
+    addLog('bridge-log', 'Укажите IP RAW принтера во вкладке "RAW принтер"', 'error');
+    return;
+  }
+  if (!generatedTspl) { buildTspl(); }
+  const port = Number($('raw-port').value) || 9100;
+  const title = $('raw-title').value || 'RAW test';
+
+  fetch(`${BRIDGE_URL}/raw/print`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ip, port, command: generatedTspl, title }),
+  })
+  .then(r => r.json())
+  .then(data => {
+    if (data.ok) {
+      addLog('bridge-log', `TSPL отправлен на ${ip}:${port} (${data.bytes} байт)`, 'success');
+    } else {
+      addLog('bridge-log', `Ошибка: ${data.error}`, 'error');
+    }
+  })
+  .catch(e => addLog('bridge-log', `Ошибка: ${e.message}`, 'error'));
+}
+
+// ===================================================================
+// LABEL RENDERER (PNG)
+// ===================================================================
+async function renderLabel() {
+  const title = $('label-title').value || 'QR этикетка';
+  const value = $('label-qr').value || 'https://open-factory.ru';
+
+  // Рендерим QR код в SVG (через данные)
+  const qrSvg = generateQR_SVG(value, 180);
+  
+  // Рендерим этикетку на canvas (как в qrExport.ts renderQrLabelPng)
+  const scale = 3;
+  const width = 600;
+  const height = 300;
+
+  const canvas = document.createElement('canvas');
+  canvas.width = width * scale;
+  canvas.height = height * scale;
+  const ctx = canvas.getContext('2d');
+  ctx.scale(scale, scale);
+
+  // Фон
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, width, height);
+
+  // Заголовок
+  ctx.fillStyle = '#111827';
+  ctx.font = '900 24px system-ui, -apple-system, Segoe UI, sans-serif';
+  wrapCanvasText(ctx, title || 'QR', 230, 54, 346, 28, 2);
+
+  // QR код
+  const img = await svgToImage(qrSvg, 180, 180);
+  const qrX = 22, qrY = 60, qrSize = 180;
+  ctx.fillStyle = '#ffffff';
+  roundRect(ctx, qrX-8, qrY-8, qrSize+16, qrSize+16, 10);
+  ctx.fill();
+  ctx.strokeStyle = '#e2e8f0';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+  ctx.drawImage(img, qrX, qrY, qrSize, qrSize);
+
+  // Разделитель
+  ctx.strokeStyle = '#020617';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(216, 36);
+  ctx.lineTo(216, 264);
+  ctx.stroke();
+
+  // Значение
+  ctx.fillStyle = '#374151';
+  ctx.font = '800 20px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+  wrapCanvasText(ctx, value || '', 230, 168, 346, 24, 3);
+
+  // Футер
+  ctx.fillStyle = '#64748b';
+  ctx.font = '800 14px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+  ctx.fillText('open-factory.ru', 230, 260);
+
+  // Сохраняем
+  qrImageData = canvas.toDataURL('image/png');
+
+  // Показываем preview
+  const preview = $('label-preview');
+  const imgPreview = document.createElement('img');
+  imgPreview.src = qrImageData;
+  imgPreview.style.maxWidth = '100%';
+  imgPreview.style.border = '1px solid #e2e8f0';
+  imgPreview.style.borderRadius = '4px';
+  preview.innerHTML = '';
+  preview.appendChild(imgPreview);
+
+  // Создаём мини canvas для отображения размера
+  const sizeInfo = document.createElement('div');
+  sizeInfo.className = 'text-xs text-muted mt-2';
+  sizeInfo.textContent = `Размер: ${width}×${height}px (масштаб ${scale}×, PNG: ${Math.round(qrImageData.length/1024)} KB)`;
+  preview.appendChild(sizeInfo);
+
+  addLog('bridge-log', `Этикетка сгенерирована: ${title}`, 'success');
+  return qrImageData;
+}
+
+async function printLabelImage() {
+  if (!qrImageData) {
+    await renderLabel();
+  }
+  const title = $('label-title').value || 'QR этикетка';
+  const printer = ''; // можно указать имя принтера
+
+  try {
+    const res = await fetch(`${BRIDGE_URL}/print`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ imageData: qrImageData, title, printer }),
+    });
+    const data = await res.json();
+    if (res.ok) {
+      addLog('bridge-log', `PNG отправлен на печать${data.printer ? ` (${data.printer})` : ''}: ${data.output}`, 'success');
+    } else {
+      addLog('bridge-log', `Ошибка: ${data.error}`, 'error');
+    }
+  } catch (e) {
+    addLog('bridge-log', `Ошибка соединения: ${e.message}`, 'error');
+  }
+}
+
+function downloadLabelPng() {
+  if (!qrImageData) {
+    addLog('bridge-log', 'Сначала сгенерируйте этикетку', 'error');
+    return;
+  }
+  const a = document.createElement('a');
+  a.href = qrImageData;
+  a.download = `label_${Date.now()}.png`;
+  a.click();
+  addLog('bridge-log', 'PNG этикетка скачана', 'info');
+}
+
+// ===================================================================
+// TEMPLATE RENDERER
+// ===================================================================
+async function renderTemplate() {
+  const pw = Number($('tmpl-width').value) || 60;
+  const ph = Number($('tmpl-height').value) || 30;
+  const pxPerMm = 8;
+  const scale = 3;
+  const width = pw * pxPerMm;
+  const height = ph * pxPerMm;
+
+  const canvas = document.createElement('canvas');
+  canvas.width = width * scale;
+  canvas.height = height * scale;
+  const ctx = canvas.getContext('2d');
+  ctx.scale(scale, scale);
+
+  // Фон
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, width, height);
+
+  // Элементы шаблона (как в createDefaultPrintTemplate)
+  const elements = [
+    { kind: 'qr', x: 2*pxPerMm, y: 3*pxPerMm, w: 23*pxPerMm, h: 23*pxPerMm },
+    { kind: 'rect', x: 2*pxPerMm, y: 3*pxPerMm, w: 23*pxPerMm, h: 23*pxPerMm },
+    { kind: 'field', x: 27*pxPerMm, y: 4*pxPerMm, w: 30*pxPerMm, h: 7*pxPerMm, text: 'Подшипники SKF 6205-2RS', size: 4, weight: '900' },
+    { kind: 'field', x: 27*pxPerMm, y: 12*pxPerMm, w: 30*pxPerMm, h: 5*pxPerMm, text: 'Стеллаж A-12, уровень 3', size: 3.2, weight: '700' },
+    { kind: 'field', x: 27*pxPerMm, y: 18*pxPerMm, w: 30*pxPerMm, h: 5*pxPerMm, text: '1200x800x1200 мм · 24 шт', size: 3.2, weight: '700' },
+    { kind: 'text', x: 27*pxPerMm, y: 24*pxPerMm, w: 30*pxPerMm, h: 4*pxPerMm, text: 'open-factory.ru', size: 2.8, weight: '700' },
+  ];
+
+  // Генерируем QR
+  const qrSvg = generateQR_SVG('https://open-factory.ru/item/PAL-001', 23*pxPerMm);
+  const qrImg = await svgToImage(qrSvg, 23*pxPerMm, 23*pxPerMm);
+
+  for (const el of elements) {
+    if (el.kind === 'rect') {
+      ctx.fillStyle = '#f8fafc';
+      ctx.strokeStyle = '#cbd5e1';
+      ctx.lineWidth = 1;
+      roundRect(ctx, el.x, el.y, el.w, el.h, 4);
+      ctx.fill();
+      ctx.stroke();
+    } else if (el.kind === 'qr' && qrImg) {
+      ctx.drawImage(qrImg, el.x, el.y, el.w, el.h);
+    } else {
+      ctx.fillStyle = '#0f172a';
+      ctx.textBaseline = 'top';
+      ctx.textAlign = 'left';
+      ctx.font = `${el.weight} ${Math.max(8, el.size * pxPerMm * 0.72)}px system-ui, -apple-system, Segoe UI, sans-serif`;
+      wrapCanvasText(ctx, el.text, el.x, el.y, el.w, Math.max(9, el.size * pxPerMm * 0.9), Math.max(1, Math.floor(el.h / Math.max(5, el.size * pxPerMm * 0.8))));
+    }
+  }
+
+  const dataUrl = canvas.toDataURL('image/png');
+  const preview = $('template-preview');
+  preview.innerHTML = `
+    <img src="${dataUrl}" style="max-width:100%;border:1px solid #e2e8f0;border-radius:4px" />
+    <div class="text-xs text-muted mt-2">Формат: ${pw}×${ph} мм, PNG: ${Math.round(dataUrl.length/1024)} KB</div>
+  `;
+  qrImageData = dataUrl;
+  addLog('bridge-log', `Шаблон этикетки отрендерен (${pw}×${ph} мм)`, 'success');
+}
+
+function resetTemplate() {
+  $('tmpl-width').value = 60;
+  $('tmpl-height').value = 30;
+  $('template-preview').innerHTML = '<span class="text-muted text-sm">Нажмите «Рендер шаблона» для предпросмотра</span>';
+}
+
+// ===================================================================
+// PRINT BRIDGE API TESTS
+// ===================================================================
+async function fetchBridge(path, options = {}) {
+  const host = $('bridge-host').value || BRIDGE_URL;
+  const res = await fetch(`${host}${path}`, options);
+  const data = await res.json();
+  return { status: res.status, ok: res.ok, data };
+}
+
+async function testHealth() {
+  const output = $('bridge-output');
+  try {
+    const result = await fetchBridge('/health');
+    output.textContent = JSON.stringify(result.data, null, 2);
+    addLog('bridge-log', `Health: ${result.ok ? 'OK' : 'FAIL'} (${result.status})`, result.ok ? 'success' : 'error');
+  } catch (e) {
+    output.textContent = `Ошибка: ${e.message}`;
+    addLog('bridge-log', `Health: ${e.message}`, 'error');
+  }
+}
+
+async function testPrinters() {
+  const output = $('bridge-output');
+  try {
+    const result = await fetchBridge('/printers');
+    output.textContent = JSON.stringify(result.data, null, 2);
+    addLog('bridge-log', `Принтеры: ${result.data.printers?.length || 0} найдено`, 'success');
+  } catch (e) {
+    output.textContent = `Ошибка: ${e.message}`;
+    addLog('bridge-log', `Printers: ${e.message}`, 'error');
+  }
+}
+
+async function testRawCheck() {
+  const ip = $('bridge-raw-ip').value.trim();
+  if (!ip) { addLog('bridge-log', 'Укажите IP RAW принтера', 'error'); return; }
+  const port = Number($('bridge-raw-port').value) || 9100;
+  const output = $('bridge-output');
+  try {
+    const result = await fetchBridge(`/raw/check?ip=${encodeURIComponent(ip)}&port=${port}`);
+    output.textContent = JSON.stringify(result.data, null, 2);
+    addLog('bridge-log', `RAW check ${ip}:${port}: ${result.data.reachable ? 'доступен' : 'недоступен'}`, result.data.reachable ? 'success' : 'error');
+  } catch (e) {
+    output.textContent = `Ошибка: ${e.message}`;
+    addLog('bridge-log', `RAW check: ${e.message}`, 'error');
+  }
+}
+
+// ===================================================================
+// RAW PRINTER
+// ===================================================================
+async function checkRawPrinter() {
+  const ip = $('raw-ip').value.trim();
+  if (!ip) { addLog('raw-log', 'Укажите IP RAW принтера', 'error'); return; }
+  const port = Number($('raw-port').value) || 9100;
+
+  try {
+    const res = await fetch(`${BRIDGE_URL}/raw/check?ip=${encodeURIComponent(ip)}&port=${port}`);
+    const data = await res.json();
+    $('raw-output').textContent = JSON.stringify(data, null, 2);
+    addLog('raw-log', `${ip}:${port} — ${data.reachable ? 'Соединение установлено' : 'Недоступен'}`, data.reachable ? 'success' : 'error');
+  } catch (e) {
+    $('raw-output').textContent = `Ошибка: ${e.message}`;
+    addLog('raw-log', `Ошибка: ${e.message}`, 'error');
+  }
+}
+
+async function sendRawPrint() {
+  const ip = $('raw-ip').value.trim();
+  if (!ip) { addLog('raw-log', 'Укажите IP RAW принтера', 'error'); return; }
+  const port = Number($('raw-port').value) || 9100;
+
+  // Строим тестовую TSPL
+  buildTspl({
+    title: $('raw-title').value || 'RAW TEST',
+    subtitle: 'Тестовая печать',
+    qrValue: 'https://open-factory.ru',
+    footer: 'open-factory.ru',
+  });
+
+  try {
+    const res = await fetch(`${BRIDGE_URL}/raw/print`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ip, port, command: generatedTspl, title: $('raw-title').value || 'RAW test' }),
+    });
+    const data = await res.json();
+    $('raw-output').textContent = JSON.stringify(data, null, 2);
+    if (data.ok) {
+      addLog('raw-log', `TSPL отправлен на ${ip}:${port} (${data.bytes} байт)`, 'success');
+    } else {
+      addLog('raw-log', `Ошибка: ${data.error}`, 'error');
+    }
+  } catch (e) {
+    $('raw-output').textContent = `Ошибка: ${e.message}`;
+    addLog('raw-log', `Ошибка: ${e.message}`, 'error');
+  }
+}
+
+// ===================================================================
+// PRINT HISTORY
+// ===================================================================
+async function loadPrintHistory() {
+  try {
+    const res = await fetch(`${BRIDGE_URL}/api/prints`);
+    const data = await res.json();
+    const list = $('history-list');
+
+    if (!data.prints || data.prints.length === 0) {
+      list.innerHTML = '<span class="text-muted text-sm">История пуста</span>';
+      return;
+    }
+
+    list.innerHTML = data.prints.slice().reverse().map(job => {
+      const ts = new Date(job.timestamp);
+      const timeStr = ts.toLocaleString('ru-RU');
+      const typeBadge = job.type === 'raw'
+        ? '<span class="badge badge-raw">TSPL</span>'
+        : '<span class="badge badge-png">PNG</span>';
+
+      let previewHtml = '';
+      if (job.type === 'image' && job.files.png) {
+        const fileName = path.basename(job.files.png);
+        previewHtml = `<img src="/prints/${encodeURIComponent(fileName)}" alt="preview" />`;
+      } else if (job.type === 'raw' && job.files.tspl) {
+        previewHtml = `<div style="width:120px;height:90px;background:#020617;border-radius:4px;display:flex;align-items:center;justify-content:center;font-size:11px;color:#64748b">📄 TSPL</div>`;
+      } else {
+        previewHtml = `<div style="width:120px;height:90px;background:var(--bg3);border-radius:4px;display:flex;align-items:center;justify-content:center;font-size:11px;color:#64748b">—</div>`;
+      }
+
+      const meta = Object.entries(job.metadata || {}).filter(([k]) => k !== 'status').map(([k, v]) => `${k}: ${v}`).join(' · ');
+
+      return `<div class="print-item">
+        ${previewHtml}
+        <div class="info">
+          <div class="title">${typeBadge} ${escapeHtml(job.metadata?.title || 'Без названия')}</div>
+          <div class="meta">
+            <span>🕐 ${timeStr}</span>
+            <span>🆔 ${job.id}</span>
+            ${meta ? `<span>📋 ${escapeHtml(meta)}</span>` : ''}
+          </div>
+        </div>
+        <div class="actions">
+          ${job.files.tspl ? `<button class="btn btn-outline btn-sm" onclick="viewTsplFile('${encodeURIComponent(path.basename(job.files.tspl))}')">Просмотр TSPL</button>` : ''}
+        </div>
+      </div>`;
+    }).join('');
+  } catch (e) {
+    $('history-list').innerHTML = `<span class="text-muted text-sm">Ошибка загрузки истории: ${e.message}</span>`;
+  }
+}
+
+function path() { return { basename: p => p.split(/[\\/]/).pop() }; }
+
+function viewTsplFile(fileName) {
+  fetch(`/prints/${fileName}`)
+    .then(r => r.text())
+    .then(content => {
+      // Показываем во вкладке TSPL
+      document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+      document.querySelectorAll('.tab-panel').forEach(p => p.classList.remove('active'));
+      document.querySelector('[data-tab="tspl"]').classList.add('active');
+      $('panel-tspl').classList.add('active');
+      $('tspl-output').textContent = content;
+      $('tspl-size').textContent = `${content.length} байт`;
+      generatedTspl = content;
+    });
+}
+
+async function clearPrintHistory() {
+  if (!confirm('Очистить всю историю печати?')) return;
+  // Очищаем на сервере
+  try {
+    // Просто очищаем локальный список
+    $('history-list').innerHTML = '<span class="text-muted text-sm">История пуста</span>';
+  } catch (e) {
+    // ignore
+  }
+}
+
+// ===================================================================
+// QR CODE GENERATOR (standalone)
+// ===================================================================
+function generateQR_SVG(text, size) {
+  // Минимальная реализация QR-кода — рисуем через canvas паттерн
+  // В реальном приложении используется библиотека react-qr-code
+  // Для тестов используем упрощённый QR
+  const cellCount = 25;
+  const cellSize = size / cellCount;
+  const quiet = 2;
+
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('width', size);
+  svg.setAttribute('height', size);
+  svg.setAttribute('viewBox', `0 0 ${size} ${size}`);
+
+  // Фон
+  const bg = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+  bg.setAttribute('width', size);
+  bg.setAttribute('height', size);
+  bg.setAttribute('fill', '#ffffff');
+  svg.appendChild(bg);
+
+  // QR паттерн (упрощённый — невалидный, но визуально похож)
+  const pattern = getQRPattern(text);
+  for (let row = 0; row < pattern.length; row++) {
+    for (let col = 0; col < pattern[row].length; col++) {
+      if (pattern[row][col]) {
+        const cell = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+        cell.setAttribute('x', quiet + col * cellSize);
+        cell.setAttribute('y', quiet + row * cellSize);
+        cell.setAttribute('width', cellSize);
+        cell.setAttribute('height', cellSize);
+        cell.setAttribute('fill', '#000000');
+        svg.appendChild(cell);
+      }
+    }
+  }
+
+  // Finder patterns
+  const finderSize = 7;
+  const finders = [[0,0], [0, cellCount - finderSize], [cellCount - finderSize, 0]];
+  for (const [fr, fc] of finders) {
+    drawFinder(svg, fr, fc, finderSize, cellSize);
+  }
+
+  return new XMLSerializer().serializeToString(svg);
+}
+
+function drawFinder(svg, row, col, size, cellSize) {
+  const q = 2;
+  // Outer
+  const outer = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+  outer.setAttribute('x', (col) * cellSize);
+  outer.setAttribute('y', (row) * cellSize);
+  outer.setAttribute('width', size * cellSize);
+  outer.setAttribute('height', size * cellSize);
+  outer.setAttribute('fill', '#000000');
+  svg.appendChild(outer);
+
+  // Inner white
+  const inner = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+  inner.setAttribute('x', (col + 1) * cellSize);
+  inner.setAttribute('y', (row + 1) * cellSize);
+  inner.setAttribute('width', (size - 2) * cellSize);
+  inner.setAttribute('height', (size - 2) * cellSize);
+  inner.setAttribute('fill', '#ffffff');
+  svg.appendChild(inner);
+
+  // Core
+  const core = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+  core.setAttribute('x', (col + q) * cellSize);
+  core.setAttribute('y', (row + q) * cellSize);
+  core.setAttribute('width', (size - 2*q) * cellSize);
+  core.setAttribute('height', (size - 2*q) * cellSize);
+  core.setAttribute('fill', '#000000');
+  svg.appendChild(core);
+}
+
+function getQRPattern(text) {
+  // Генерируем детерминированный паттерн из текста
+  const size = 25;
+  const pattern = Array.from({ length: size }, () => Array(size).fill(true));
+
+  // Применяем finder patterns
+  const fSize = 7;
+  for (let r = 0; r < fSize; r++) {
+    for (let c = 0; c < fSize; c++) {
+      const isEdge = r === 0 || r === fSize - 1 || c === 0 || c === fSize - 1;
+      const isCore = r >= 2 && r <= 4 && c >= 2 && c <= 4;
+      pattern[r][c] = isEdge || isCore;
+      pattern[r][size - fSize + c] = isEdge || isCore;
+      pattern[size - fSize + r][c] = isEdge || isCore;
+    }
+  }
+
+  // Заполняем остальное детерминированно на основе текста
+  let hash = 0;
+  for (let i = 0; i < text.length; i++) {
+    hash = ((hash << 5) - hash) + text.charCodeAt(i);
+    hash |= 0;
+  }
+
+  for (let r = fSize; r < size - fSize; r++) {
+    for (let c = fSize; c < size - fSize; c++) {
+      // Пропускаем finder areas
+      if (r < fSize && c < fSize) continue;
+      if (r < fSize && c >= size - fSize) continue;
+      if (r >= size - fSize && c < fSize) continue;
+
+      const isTiming = r === fSize || c === fSize;
+      if (isTiming) {
+        pattern[r][c] = (r + c) % 2 === 0;
+        continue;
+      }
+
+      hash = (hash * 1103515245 + 12345) & 0x7fffffff;
+      pattern[r][c] = (hash & (1 << ((r + c) % 31))) !== 0;
+    }
+  }
+
+  return pattern;
+}
+
+function svgToImage(svgString, width, height) {
+  return new Promise((resolve, reject) => {
+    const blob = new Blob([svgString], { type: 'image/svg+xml;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const img = new Image();
+    img.onload = () => { resolve(img); URL.revokeObjectURL(url); };
+    img.onerror = () => { reject(new Error('Failed to load SVG')); URL.revokeObjectURL(url); };
+    img.src = url;
+  });
+}
+
+function wrapCanvasText(ctx, text, x, y, maxWidth, lineHeight, maxLines, align) {
+  const normalized = String(text || '').replace(/\s+/g, ' ').trim();
+  if (!normalized) return;
+  const words = normalized.split(' ');
+  const lines = [];
+  let line = '';
+  for (const word of words) {
+    const next = line ? `${line} ${word}` : word;
+    if (ctx.measureText(next).width <= maxWidth) {
+      line = next;
+      continue;
+    }
+    if (line) lines.push(line);
+    line = word;
+    if (lines.length >= maxLines) break;
+  }
+  if (line && lines.length < maxLines) lines.push(line);
+  lines.slice(0, maxLines).forEach((row, index) => {
+    const suffix = index === maxLines - 1 && lines.length === maxLines && words.join(' ').length > row.length ? '…' : '';
+    ctx.fillText(`${row}${suffix}`, x, y + index * lineHeight);
+  });
+}
+
+// ===================================================================
+// INIT
+// ===================================================================
+checkServerStatus();
+setInterval(checkServerStatus, 10000);
+
+// Авто-рендер этикетки при загрузке
+setTimeout(() => {
+  buildTspl();
+  renderLabel();
+  loadPrintHistory();
+}, 500);
+</script>
+</body>
+</html>

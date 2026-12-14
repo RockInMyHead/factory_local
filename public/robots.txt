@@ -1,0 +1,73 @@
+User-agent: *
+Disallow: /app
+Disallow: /account
+Disallow: /api
+Disallow: /admin
+Disallow: /employees
+Disallow: /tasks
+Disallow: /receiving
+Disallow: /inventory
+Disallow: /reset-password
+Allow: /
+
+User-agent: YandexBot
+Disallow: /app
+Disallow: /account
+Disallow: /api
+Disallow: /admin
+Disallow: /employees
+Disallow: /tasks
+Disallow: /receiving
+Disallow: /inventory
+Disallow: /reset-password
+Allow: /
+
+User-agent: YandexAdditional
+Disallow: /app
+Disallow: /account
+Disallow: /api
+Disallow: /admin
+Disallow: /employees
+Disallow: /tasks
+Disallow: /receiving
+Disallow: /inventory
+Disallow: /reset-password
+Allow: /
+
+User-agent: Googlebot
+Disallow: /app
+Disallow: /account
+Disallow: /api
+Disallow: /admin
+Disallow: /employees
+Disallow: /tasks
+Disallow: /receiving
+Disallow: /inventory
+Disallow: /reset-password
+Allow: /
+
+User-agent: GPTBot
+Disallow: /app
+Disallow: /account
+Disallow: /api
+Disallow: /admin
+Disallow: /employees
+Disallow: /tasks
+Disallow: /receiving
+Disallow: /inventory
+Disallow: /reset-password
+Allow: /
+
+User-agent: PerplexityBot
+Disallow: /app
+Disallow: /account
+Disallow: /api
+Disallow: /admin
+Disallow: /employees
+Disallow: /tasks
+Disallow: /receiving
+Disallow: /inventory
+Disallow: /reset-password
+Allow: /
+
+Sitemap: https://open-factory.ru/sitemap.xml

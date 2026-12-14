@@ -1,0 +1,111 @@
+{
+  "name": "umny-sklad",
+  "productName": "Умный склад",
+  "version": "1.0.0",
+  "description": "Автономная десктоп-версия системы управления складом",
+  "author": "Open-Factory",
+  "private": true,
+  "main": "src/main.cjs",
+  "scripts": {
+    "start": "electron .",
+    "start:web": "electron ./web",
+    "dev": "electron .",
+    "build:win": "node scripts/prepare-server-deps.mjs win32 x64 && electron-builder --win --x64 --publish never",
+    "build:win:portable": "node scripts/prepare-server-deps.mjs win32 x64 && electron-builder --win --x64 portable --publish never",
+    "build:mac": "node scripts/prepare-server-deps.mjs darwin universal && electron-builder --mac --publish never",
+    "build:linux": "node scripts/prepare-server-deps.mjs linux x64 && electron-builder --linux --publish never"
+  },
+  "build": {
+    "appId": "ru.openfactory.umny-sklad",
+    "productName": "Умный склад",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "src/**/*",
+      "../bootloader.cjs",
+      "assets/**/*",
+      "!node_modules/**/*"
+    ],
+    "extraResources": [
+      {
+        "from": ".build/server-node-modules",
+        "to": "server-node-modules",
+        "filter": [
+          "**/*",
+          "!node_modules/.cache/**",
+          "!src/migrations/**",
+          "src/migrations/run-migration.js",
+          "src/migrations/seed-companies.js",
+          "src/**/*",
+          "package.json",
+          "node_modules/**/*"
+        ]
+      },
+      {
+        "from": "../dist",
+        "to": "dist",
+        "filter": [
+          "**/*",
+          "!downloads/**"
+        ]
+      },
+      {
+        "from": "../bootloader.cjs",
+        "to": "bootloader.cjs"
+      },
+      {
+        "from": "../shared",
+        "to": "shared"
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "assets/icon.ico",
+      "artifactName": "${productName}-Setup-${version}-x64.${ext}",
+      "signAndEditExecutable": false,
+      "signDlls": false
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "language": "1049",
+      "unicode": true,
+      "installerIcon": "assets/icon.ico",
+      "uninstallerIcon": "assets/icon.ico",
+      "installerHeaderIcon": "assets/icon.ico",
+      "shortcutName": "Умный склад",
+      "menuCategory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true
+    },
+    "mac": {
+      "target": [
+        "dmg",
+        "zip"
+      ],
+      "icon": "assets/icon.icns",
+      "category": "public.app-category.business"
+    },
+    "linux": {
+      "target": [
+        "AppImage",
+        "deb"
+      ],
+      "icon": "assets/icon.png",
+      "category": "Office"
+    }
+  },
+  "devDependencies": {
+    "electron": "^33.0.0",
+    "electron-builder": "^25.0.0"
+  },
+  "dependencies": {}
+}

@@ -1,0 +1,406 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Диагностика принтера + печать</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+           background: #f5f5f5; padding: 20px; max-width: 800px; margin: 0 auto; }
+    .card { background: white; border-radius: 12px; padding: 24px; margin-bottom: 16px;
+            box-shadow: 0 2px 8px rgba(0,0,0,0.08); }
+    h1 { font-size: 20px; margin-bottom: 16px; }
+    h2 { font-size: 15px; margin-bottom: 10px; color: #444; }
+    p, label { font-size: 13px; color: #555; margin-bottom: 6px; line-height: 1.5; }
+    input, textarea { width: 100%; padding: 8px 10px; border: 1px solid #ddd; border-radius: 6px;
+                      font-size: 13px; margin-bottom: 10px; }
+    textarea { font-family: monospace; font-size: 11px; }
+    button { padding: 8px 16px; border: none; border-radius: 6px; font-size: 13px; cursor: pointer;
+             background: #2563eb; color: white; font-weight: 500; margin-right: 6px; margin-bottom: 6px; }
+    button:hover { opacity: 0.9; }
+    button:disabled { opacity: 0.4; cursor: not-allowed; }
+    button.green { background: #16a34a; }
+    button.orange { background: #ea580c; }
+    button.red { background: #dc2626; }
+    button.gray { background: #6b7280; }
+    button.small { padding: 4px 10px; font-size: 11px; }
+    .status { padding: 8px 12px; border-radius: 6px; font-size: 12px; margin: 6px 0;
+              background: #f0f0f0; white-space: pre-wrap; }
+    .status.success { background: #dcfce7; color: #166534; }
+    .status.error { background: #fee2e2; color: #991b1b; }
+    .status.info { background: #dbeafe; color: #1e40af; }
+    .mono { font-family: monospace; font-size: 11px; }
+    .tabs { display: flex; gap: 4px; margin-bottom: 10px; flex-wrap: wrap; }
+    .tab { padding: 4px 12px; border-radius: 4px; cursor: pointer; font-size: 12px;
+           background: #e5e7eb; border: none; }
+    .tab.active { background: #2563eb; color: white; }
+    .tab-content { display: none; }
+    .tab-content.active { display: block; }
+    .cmd-group { margin: 8px 0; }
+    .cmd-group .cmd-label { font-size: 11px; color: #888; margin-bottom: 4px; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>🖨️ Диагностика портативного принтера</h1>
+  </div>
+
+  <div class="tabs">
+    <button class="tab active" data-tab="serial-tab">🔗 Serial</button>
+    <button class="tab" data-tab="tspl-tab">📄 Команды</button>
+    <button class="tab" data-tab="webusb-tab">🔌 WebUSB</button>
+  </div>
+
+  <!-- Tab 1: Serial -->
+  <div id="serial-tab" class="tab-content active">
+    <div class="card">
+      <h2>🔗 Web Serial API</h2>
+      <button id="btn-connect-serial">🔗 Подключиться через Serial</button>
+      <button id="btn-disconnect-serial" class="gray" disabled>Отключить</button>
+      <div id="serial-status" class="status">Ожидание...</div>
+      <div id="serial-baud" style="font-size:12px;color:#666;margin:4px 0;"></div>
+    </div>
+
+    <div class="card">
+      <h2>🧪 Тест всех языков команд</h2>
+      <p style="font-size:12px;">Попробуем последовательно 5 разных форматов. Нажмите и ждите ~5 секунд.</p>
+      <button id="btn-test-all" class="green" disabled>🚀 Попробовать всё!</button>
+      <div id="test-all-status" class="status">Подключите Serial порт сначала...</div>
+    </div>
+
+    <div class="card">
+      <h2>🖨️ Отдельные команды</h2>
+      <button id="btn-print-tspl" class="small" disabled>TSPL</button>
+      <button id="btn-print-cpcl" class="small" disabled>CPCL</button>
+      <button id="btn-print-zpl" class="small" disabled>ZPL</button>
+      <button id="btn-print-escpos" class="small" disabled>ESC/POS</button>
+      <button id="btn-print-text" class="small" disabled>Plain Text</button>
+      <div id="cmd-status" class="status" style="margin-top:8px;"></div>
+    </div>
+  </div>
+
+  <!-- Tab 2: TSPL -->
+  <div id="tspl-tab" class="tab-content">
+    <div class="card">
+      <h2>📄 Редактор TSPL и печать через Serial</h2>
+      <label>Текст:</label>
+      <input type="text" id="label-title" value="Test" />
+      <label>QR код:</label>
+      <input type="text" id="qr-value" value="https://example.com" />
+      <label>Ширина x Высота (мм):</label>
+      <div style="display:flex;gap:8px;">
+        <input type="text" id="label-width" value="60" style="flex:1" />
+        <input type="text" id="label-height" value="30" style="flex:1" />
+      </div>
+      <textarea id="tspl-text" rows="8"></textarea>
+      <button id="btn-print-tspl-custom" class="orange" disabled>🖨️ Отправить эту команду</button>
+    </div>
+  </div>
+
+  <!-- Tab 3: WebUSB -->
+  <div id="webusb-tab" class="tab-content">
+    <div class="card">
+      <h2>🔌 WebUSB</h2>
+      <button id="btn-connect-webusb">🔗 Подключить USB</button>
+      <div id="webusb-status" class="status">Ожидание...</div>
+      <div id="webusb-device-info" class="status info" style="display:none"></div>
+    </div>
+  </div>
+
+  <script>
+    // === STATE ===
+    let serialPort = null;
+    let serialWriter = null;
+    let currentBaud = 115200;
+
+    function $(id) { return document.getElementById(id); }
+    function setStatus(id, msg, type) {
+      const el = $(id);
+      el.textContent = msg;
+      el.className = 'status ' + (type || '');
+      el.style.display = 'block';
+    }
+
+    // === TABS ===
+    document.querySelectorAll('.tab').forEach(tab => {
+      tab.addEventListener('click', () => {
+        document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+        tab.classList.add('active');
+        document.querySelectorAll('.tab-content').forEach(tc => tc.classList.remove('active'));
+        $(tab.dataset.tab).classList.add('active');
+      });
+    });
+
+    // === TSPL Builder ===
+    function buildTspl(title, qr, w, h) {
+      const esc = s => String(s||'').replace(/"/g, "'").replace(/[\r\n\t]+/g,' ').trim();
+      w = w || '60'; h = h || '30';
+      const wDot = Math.round(parseFloat(w) * 7.8);
+      const hDot = Math.round(parseFloat(h) * 7.8);
+      const boxEndX = Math.max(20, wDot - 12);
+      const boxEndY = Math.max(20, hDot - 12);
+      const textY = Math.max(30, hDot - 50);
+      return [
+        `SIZE ${w} mm,${h} mm`,
+        'GAP 2 mm,0 mm',
+        'DENSITY 8',
+        'SPEED 2',
+        'DIRECTION 1',
+        'CLS',
+        `BOX 6,6,${boxEndX},${boxEndY},2`,
+        `TEXT 10,60,"3",0,1,1,"${esc(title)}"`,
+        `TEXT 10,100,"2",0,1,1,"QR"`,
+        `QRCODE 316,16,M,2,A,0,"${esc(qr)}"`,
+        `TEXT 10,${textY},"1",0,1,1,"60x30mm"`,
+        'PRINT 1',
+        ''
+      ].join('\r\n');
+    }
+
+    function buildCpcl() {
+      return [
+        '! 0 200 200 210 1',
+        'PAGE-WIDTH 480',
+        'CENTER',
+        'TEXT 4 0 0 20 Test',
+        'BARCODE 128 1 1 80 0 30 40 https://example.com',
+        'FORM',
+        'PRINT',
+        ''
+      ].join('\r\n');
+    }
+
+    function buildZpl() {
+      return [
+        '^XA',
+        '^FO50,50^ADN,36,20^FDTest QR^FS',
+        '^FO50,120^BQN,2,6^FDMA,https://example.com^FS',
+        '^FO50,250^ADN,18,10^FD60x30mm^FS',
+        '^XZ',
+        ''
+      ].join('\r\n');
+    }
+
+    function buildEscPos() {
+      // ESC/POS for QR code
+      const text = 'Test QR\r\nhttps://example.com\r\n';
+      const esc = '\x1b';
+      // Initialize printer, center, print text, cut
+      return esc + '@' + esc + 'a\x01' + text + '\x1b\x64\x02';
+    }
+
+    function buildPlainText() {
+      return 'Test QR\nhttps://example.com\n\n\n\n';
+    }
+
+    function updateTsplPreview() {
+      $('tspl-text').value = buildTspl(
+        $('label-title').value, $('qr-value').value,
+        $('label-width').value, $('label-height').value
+      );
+    }
+
+    ['label-title','qr-value','label-width','label-height'].forEach(
+      id => $(id).addEventListener('input', updateTsplPreview)
+    );
+    updateTsplPreview();
+
+    // === ENABLE/DISABLE SERIAL BUTTONS ===
+    function updateSerialButtons(enabled) {
+      const btns = ['btn-print-tspl','btn-print-cpcl','btn-print-zpl','btn-print-escpos','btn-print-text',
+                    'btn-test-all','btn-print-tspl-custom'];
+      btns.forEach(id => $(id).disabled = !enabled);
+      $('btn-connect-serial').disabled = enabled;
+      $('btn-disconnect-serial').disabled = !enabled;
+    }
+
+    // === SERIAL: Connect ===
+    $('btn-connect-serial').addEventListener('click', async () => {
+      try {
+        if (!navigator.serial) {
+          setStatus('serial-status', '❌ Web Serial не поддерживается', 'error');
+          return;
+        }
+        if (serialWriter) {
+          try { serialWriter.releaseLock(); } catch(e) {}
+          serialWriter = null;
+        }
+        if (serialPort) {
+          try { await serialPort.close(); } catch(e) {}
+          serialPort = null;
+        }
+
+        const port = await navigator.serial.requestPort();
+        
+        // Try baud rates in order of likelihood
+        const rates = [115200, 57600, 38400, 19200, 9600];
+        let lastError = '';
+        
+        for (const baud of rates) {
+          try {
+            setStatus('serial-status', `⏳ Пробую ${baud} baud...`, 'info');
+            await port.open({ baudRate: baud, dataBits: 8, stopBits: 1, parity: 'none' });
+            if (port.writable) {
+              serialPort = port;
+              serialWriter = port.writable.getWriter();
+              currentBaud = baud;
+              setStatus('serial-status', `✅ Подключено на ${baud} baud`, 'success');
+              $('serial-baud').textContent = `Скорость: ${baud} | Порт: ${port.getInfo?.().usbVendorId ? 'USB' : 'COM'}`;
+              updateSerialButtons(true);
+              return;
+            }
+          } catch(e) {
+            lastError = e.message;
+            continue;
+          }
+        }
+
+        setStatus('serial-status', '❌ Не удалось открыть порт: ' + lastError + '\n\nПопробуйте:\n1. Переподключить принтер\n2. Установить драйвер CH340/CP210x', 'error');
+      } catch(e) {
+        setStatus('serial-status', e.message?.includes('No port') ? '❌ Порт не выбран' : `❌ ${e.message}`, 'error');
+      }
+    });
+
+    // === SERIAL: Disconnect ===
+    $('btn-disconnect-serial').addEventListener('click', async () => {
+      try {
+        if (serialWriter) { serialWriter.releaseLock(); serialWriter = null; }
+        if (serialPort) { await serialPort.close(); serialPort = null; }
+        setStatus('serial-status', '❌ Отключено', 'error');
+        updateSerialButtons(false);
+      } catch(e) {
+        setStatus('serial-status', `❌ ${e.message}`, 'error');
+      }
+    });
+
+    // === SERIAL: Write (fixed for multiple writes) ===
+    async function serialWrite(data, statusId) {
+      if (!serialPort) {
+        setStatus(statusId || 'cmd-status', '❌ Порт не подключён', 'error');
+        return false;
+      }
+      try {
+        const enc = new TextEncoder();
+        const bytes = enc.encode(data);
+        setStatus(statusId || 'cmd-status', `📤 Отправка ${bytes.length} байт на ${currentBaud} baud...`, 'info');
+        
+        // Get a fresh writer each time to avoid "stream is locked" errors
+        if (serialWriter) {
+          try { serialWriter.releaseLock(); } catch(e) {}
+          serialWriter = null;
+        }
+        serialWriter = serialPort.writable.getWriter();
+        
+        await serialWriter.write(bytes);
+        // Wait for the data to actually be sent
+        await serialWriter.ready;
+        
+        setStatus(statusId || 'cmd-status', `✅ Отправлено ${bytes.length} байт (${currentBaud} baud)`, 'success');
+        return true;
+      } catch(e) {
+        setStatus(statusId || 'cmd-status', `❌ Ошибка: ${e.message}
+          
+Попробуйте отключить и подключить Serial порт заново`, 'error');
+        return false;
+      }
+    }
+
+    // === TEST ALL ===
+    $('btn-test-all').addEventListener('click', async () => {
+      if (!serialPort) {
+        setStatus('test-all-status', '❌ Порт не подключён', 'error');
+        return;
+      }
+      setStatus('test-all-status', '🔄 Пробую 5 форматов с паузой 3 сек...', 'info');
+      
+      const tests = [
+        { name: 'TSPL', cmd: buildTspl('Test', 'https://example.com', '60', '30') },
+        { name: 'CPCL', cmd: buildCpcl() },
+        { name: 'ZPL',  cmd: buildZpl() },
+        { name: 'Text', cmd: buildPlainText() },
+        { name: 'ESC/POS', cmd: buildEscPos() },
+      ];
+
+      for (const t of tests) {
+        try {
+          const bytes = new TextEncoder().encode(t.cmd);
+          // Get fresh writer for each send
+          if (serialWriter) { try { serialWriter.releaseLock(); } catch(e) {} }
+          serialWriter = serialPort.writable.getWriter();
+          await serialWriter.write(bytes);
+          await serialWriter.ready;
+          setStatus('test-all-status', `✅ ${t.name} (${bytes.length} байт). Жду 3 сек...`, 'info');
+          await new Promise(r => setTimeout(r, 3000));
+        } catch(e) {
+          setStatus('test-all-status', `❌ ${t.name}: ${e.message.slice(0,80)}`, 'error');
+          return;
+        }
+      }
+      setStatus('test-all-status', '✅ Все 5 команд отправлены! Что-то напечаталось?', 'success');
+    });
+
+    // === COMMAND BUTTONS ===
+    $('btn-print-tspl').addEventListener('click', () => {
+      serialWrite(buildTspl('Test TSPL QR', 'https://example.com', '60', '30'), 'cmd-status');
+    });
+    $('btn-print-cpcl').addEventListener('click', () => {
+      serialWrite(buildCpcl(), 'cmd-status');
+    });
+    $('btn-print-zpl').addEventListener('click', () => {
+      serialWrite(buildZpl(), 'cmd-status');
+    });
+    $('btn-print-escpos').addEventListener('click', () => {
+      serialWrite(buildEscPos(), 'cmd-status');
+    });
+    $('btn-print-text').addEventListener('click', () => {
+      serialWrite(buildPlainText(), 'cmd-status');
+    });
+    $('btn-print-tspl-custom').addEventListener('click', () => {
+      serialWrite($('tspl-text').value, 'cmd-status');
+    });
+
+    // === WEBSUSB ===
+    $('btn-connect-webusb').addEventListener('click', async () => {
+      try {
+        if (!navigator.usb) {
+          setStatus('webusb-status', '❌ WebUSB не поддерживается', 'error');
+          return;
+        }
+        const device = await navigator.usb.requestDevice({ filters: [] });
+        await device.open();
+        let info = `📌 ${device.productName || '?'} от ${device.manufacturerName || '?'}\n`;
+        info += `VID: 0x${device.vendorId.toString(16).padStart(4,'0')} PID: 0x${device.productId.toString(16).padStart(4,'0')}\n`;
+        for (const cfg of (device.configurations || [])) {
+          for (const iface of (cfg.interfaces || [])) {
+            for (const alt of (iface.alternates || [])) {
+              for (const ep of (alt.endpoints || [])) {
+                info += `  If${iface.interfaceNumber} Ep${ep.endpointNumber}=${ep.direction} ${ep.type}\n`;
+              }
+            }
+          }
+        }
+        $('webusb-device-info').textContent = info;
+        $('webusb-device-info').style.display = 'block';
+        setStatus('webusb-status', `✅ VID:0x${device.vendorId.toString(16)} PID:0x${device.productId.toString(16)}`, 'success');
+      } catch(e) {
+        setStatus('webusb-status', `❌ ${e.message}`, 'error');
+      }
+    });
+
+    // === AUTORESTORE ===
+    (async () => {
+      try {
+        if (!navigator.usb) return;
+        const devs = await navigator.usb.getDevices();
+        if (devs.length) {
+          const d = devs[0];
+          $('webusb-device-info').textContent =
+            `📌 ${d.productName || '?'} VID:0x${d.vendorId.toString(16)} PID:0x${d.productId.toString(16)}`;
+          $('webusb-device-info').style.display = 'block';
+        }
+      } catch(e) {}
+    })();
+  </script>
+</body>
+</html>

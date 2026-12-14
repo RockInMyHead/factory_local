@@ -1,0 +1,80 @@
+.home-equipment {
+  max-width: 1440px;
+  margin: 0 auto;
+  padding: 0 24px 88px;
+  background: #e2eafe;
+  color: #263e66;
+}
+
+.home-equipment h2 {
+  margin: 0 0 30px;
+  font-size: clamp(34px, 3.4vw, 48px);
+  font-weight: 800;
+  line-height: 1.02;
+  letter-spacing: -.055em;
+}
+.home-equipment h2 span { color: #3978be; }
+.home-equipment__row { display: grid; grid-template-columns: minmax(0, 434fr) minmax(0, 946fr); gap: 12px; margin-bottom: 12px; }
+.home-equipment__row--tracker { grid-template-columns: minmax(0, 946fr) minmax(0, 434fr); margin-bottom: 0; }
+.home-equipment__photo, .home-equipment__card { min-height: 434px; overflow: hidden; border-radius: 4px; }
+.home-equipment__photo { position: relative; background: #b9c5d6; }
+.home-equipment__photo img { display: block; width: 100%; height: 100%; min-height: 434px; object-fit: cover; transition: transform .8s cubic-bezier(.2,.7,.2,1); }
+.home-equipment__photo:hover img { transform: scale(1.035); }
+.home-equipment__station-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 24px; }
+.home-equipment__station-head > div:first-child { min-width: 0; }
+.home-equipment__accuracy {
+  display: flex;
+  flex: 0 0 136px;
+  min-height: 119px;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 3px;
+  background: linear-gradient(135deg, #457ec0, #285385);
+  color: #fff;
+}
+.home-equipment__accuracy strong { font-size: 34px; font-weight: 700; line-height: 1; letter-spacing: -.06em; white-space: nowrap; }
+.home-equipment__accuracy span { font-size: 11px; line-height: 1.35; }
+.home-equipment__photo-marker { position: absolute; right: 22px; bottom: 20px; display: grid; width: 42px; height: 42px; place-items: center; border: 1px solid rgba(255,255,255,.6); color: #fff; background: rgba(26,49,85,.3); backdrop-filter: blur(8px); }
+.home-equipment__card { display: flex; flex-direction: column; justify-content: space-between; gap: 30px; padding: 32px; background: #fafcff; }
+.home-equipment__card h3 { margin: 0 0 14px; color: #273c5c; font-size: clamp(23px, 2.2vw, 30px); font-weight: 700; line-height: 1.12; letter-spacing: -.04em; }
+.home-equipment__intro { max-width: 610px; margin: 0; color: #596b82; font-size: clamp(14px, 1.2vw, 17px); line-height: 1.46; }
+.home-equipment__features { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: clamp(18px, 3vw, 48px); }
+.home-equipment__feature { min-width: 0; }
+.home-equipment__icon { display: grid; width: 32px; height: 32px; margin-bottom: 13px; place-items: center; background: #3f78b9; color: #fff; }
+.home-equipment__feature h4 { margin: 0 0 5px; color: #293f61; font-size: clamp(14px, 1.15vw, 16px); font-weight: 700; line-height: 1.25; }
+.home-equipment__feature p { margin: 0; color: #596b82; font-size: clamp(12px, .95vw, 14px); line-height: 1.32; }
+
+@media (max-width: 1050px) {
+  .home-equipment__row, .home-equipment__row--tracker { grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr); }
+  .home-equipment__row--tracker { grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); }
+  .home-equipment__card { padding: 25px; }
+  .home-equipment__features { gap: 16px; }
+}
+
+@media (max-width: 800px) {
+  .home-equipment__row, .home-equipment__row--tracker { grid-template-columns: 1fr; }
+  .home-equipment__row--tracker .home-equipment__photo { order: -1; }
+  .home-equipment__photo, .home-equipment__card { min-height: 0; }
+  .home-equipment__photo { aspect-ratio: 1.6; }
+  .home-equipment__photo img { height: 100%; min-height: 0; }
+  .home-equipment__card { min-height: 360px; }
+}
+
+@media (max-width: 560px) {
+  .home-equipment { padding: 0 18px 68px; }
+  .home-equipment h2 { margin-bottom: 20px; font-size: 35px; }
+  .home-equipment__photo { aspect-ratio: 1.15; }
+  .home-equipment__card { min-height: 0; gap: 34px; padding: 25px; }
+  .home-equipment__card h3 { font-size: 25px; }
+  .home-equipment__features { grid-template-columns: 1fr; gap: 22px; }
+  .home-equipment__feature { display: grid; grid-template-columns: 32px 1fr; column-gap: 12px; }
+  .home-equipment__icon { grid-row: span 2; margin-bottom: 0; }
+  .home-equipment__feature h4 { margin: 0 0 4px; }
+  .home-equipment__station-head { flex-direction: column; }
+  .home-equipment__accuracy { flex-basis: auto; width: 136px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .home-equipment__photo img { transition: none; }
+}

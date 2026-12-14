@@ -1,0 +1,34 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import Database from 'better-sqlite3';
+import {mkdtemp,rm}from 'node:fs/promises';
+import {join}from 'node:path';
+import {tmpdir}from 'node:os';
+import {migrateProduction}from '../src/migrateProduction.js';
+import {createProductionProduct,createProductionDemand,createMrpRunForDemand}from '../src/production.js';
+test('production migration backs up live WAL data and preserves quantities and existing records',async t=>{
+ const dir=await mkdtemp(join(tmpdir(),'production-migration-'));t.after(()=>rm(dir,{recursive:true,force:true}));
+ const main=join(dir,'main.db'),audit=join(dir,'audit.db');
+ const db=new Database(main);db.pragma('journal_mode=WAL');
+ db.exec("CREATE TABLE companies(id INTEGER PRIMARY KEY,name TEXT);INSERT INTO companies VALUES(1,'A');CREATE TABLE items(id TEXT PRIMARY KEY,company_id INTEGER,name TEXT,quantity REAL);INSERT INTO items VALUES('steel',1,'Сталь',123.456)");
+ const auditDb=new Database(audit);auditDb.exec("CREATE TABLE audit_test(id INTEGER);INSERT INTO audit_test VALUES(7)");auditDb.close();
+ const result=await migrateProduction({databasePath:main,auditPath:audit,backupDir:join(dir,'backups'),release:'a'.repeat(40)});
+ assert.equal(result.ok,true);
+ assert.equal(db.prepare("SELECT quantity FROM items WHERE id='steel'").get().quantity,123.456);
+ assert.equal(db.pragma('foreign_key_check').length,0);
+ const copy=new Database(result.backupMain);assert.equal(copy.prepare("SELECT quantity FROM items WHERE id='steel'").get().quantity,123.456);copy.close();
+ const product=createProductionProduct(db,1,{name:'Изделие'});
+ const demand=createProductionDemand(db,1,{productId:product.id,title:'Существующая потребность',quantity:3,dueDate:'2026-12-20'});
+ createMrpRunForDemand(db,1,demand.id);
+ // This isolated temporary database models the fields present before this release.
+ db.exec(`ALTER TABLE production_demands DROP COLUMN planning_start_date;
+ ALTER TABLE production_mrp_runs DROP COLUMN material_need_date;
+ ALTER TABLE production_crp_items DROP COLUMN resource_plan_json;
+ ALTER TABLE production_order_materials DROP COLUMN posted_consumed_quantity;`);
+ await migrateProduction({databasePath:main,auditPath:audit,backupDir:join(dir,'backups'),release:'b'.repeat(40)});
+ assert.equal(db.prepare("SELECT quantity FROM items WHERE id='steel'").get().quantity,123.456);
+ assert.equal(db.prepare('SELECT title FROM production_demands WHERE id=?').get(demand.id).title,'Существующая потребность');
+ assert.equal(db.prepare('SELECT COUNT(*) n FROM production_mrp_runs').get().n,1);
+ assert.ok(db.pragma('table_info(production_crp_items)').some(row=>row.name==='resource_plan_json'));
+ db.close();
+});

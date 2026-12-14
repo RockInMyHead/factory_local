@@ -1,0 +1,158 @@
+.shelf-details-card {
+  container: shelf-details / inline-size;
+  font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+
+.shelf-details-card .font-black,
+.pallet-details-card .font-black {
+  font-weight: 600 !important;
+}
+
+.shelf-details-heading > :first-child {
+  flex: 1 1 200px;
+}
+
+@container shelf-details (min-width: 620px) {
+  .shelf-dimensions-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@container shelf-details (max-width: 450px) {
+  .shelf-details-heading {
+    gap: 0.75rem;
+  }
+}
+
+.pallet-details-card {
+  container: pallet-details / inline-size;
+  font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+
+/* The scaled inspector leaves unused space in its layout box. Let pointer
+   gestures pass through that space to the 3D canvas. */
+.warehouse-info-desktop > div > * {
+  pointer-events: auto;
+}
+
+/* The desktop inspector is intentionally dense: the complete pallet card stays
+   visible beside the scene without introducing a second scroll area. */
+.warehouse-info-desktop .pallet-details-card,
+.warehouse-info-desktop .shelf-details-card {
+  align-self: flex-end;
+  width: 100%;
+  transform: scale(0.75);
+  transform-origin: right top;
+}
+
+.warehouse-info-desktop .pallet-details-overview {
+  grid-template-columns: minmax(0, 0.95fr) minmax(0, 1.25fr);
+  align-items: stretch;
+}
+
+.warehouse-info-desktop .pallet-details-overview > :first-child {
+  order: 2;
+  min-height: 100%;
+}
+
+.warehouse-info-desktop .pallet-details-overview > :nth-child(2) {
+  order: 1;
+}
+
+.warehouse-info-desktop .pallet-details-overview > :first-child img {
+  object-position: right center;
+}
+
+.warehouse-info-desktop .pallet-details-overview > :nth-child(2) > :first-child {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.warehouse-info-desktop .pallet-qr-layout {
+  grid-template-columns: 8rem minmax(0, 1fr);
+  align-items: center;
+}
+
+.warehouse-info-desktop .pallet-qr-code {
+  width: 8rem;
+  height: 8rem;
+  padding: 0.65rem;
+}
+
+@media (max-height: 1100px) {
+  .warehouse-info-desktop .pallet-details-card,
+  .warehouse-info-desktop .shelf-details-card {
+    transform: scale(0.72);
+  }
+}
+
+@media (max-height: 900px) {
+  .warehouse-info-desktop .pallet-details-card,
+  .warehouse-info-desktop .shelf-details-card {
+    transform: scale(0.67);
+  }
+}
+
+.pallet-details-overview,
+.pallet-qr-layout {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.pallet-details-overview > :first-child {
+  min-height: 8rem;
+}
+
+.pallet-quick-actions > button {
+  min-width: 0;
+  min-height: 3.5rem;
+  padding: 0.5rem 0.65rem;
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+.pallet-quick-actions > button svg {
+  flex: 0 0 auto;
+  width: 1.25rem;
+  height: 1.25rem;
+}
+
+.pallet-contents-layout {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+@container pallet-details (min-width: 680px) {
+  .pallet-details-overview {
+    grid-template-columns: minmax(16rem, 20rem) minmax(0, 1fr);
+    align-items: stretch;
+  }
+
+  .pallet-details-overview > :first-child {
+    min-height: 17.25rem;
+  }
+
+  .pallet-quick-actions {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+@container pallet-details (min-width: 760px) {
+  .pallet-qr-layout {
+    grid-template-columns: 14rem minmax(12rem, 1fr) 16rem;
+    align-items: center;
+  }
+
+  .pallet-contents-layout {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@container pallet-details (max-width: 430px) {
+  .pallet-qr-code {
+    width: 7rem;
+    height: 7rem;
+    padding: 0.55rem;
+  }
+
+  .pallet-details-heading {
+    gap: 0.75rem;
+  }
+}

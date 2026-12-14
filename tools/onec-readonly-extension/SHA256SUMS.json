@@ -1,0 +1,16 @@
+{
+  "MainForm.Module.bsl": "46a70d4a14150c4827ef6a05b909d5eb5b943f094b1ae05964225635b5e1feb8",
+  "check_source.py": "7381c921bdfefe5c78bf52f1609f9bb96fbcfa296ea6cf8f852d4d829d3a3ba6",
+  "README.md": "de16774cbc587b05b3a911dfbd2ee8aa0bec740594e27a10cdbbc5929c654d1b",
+  ".gitignore": "2ca14a393ceeae90b7474d5e60f4ad9d178fdad24b0ca12c5acf67ad1fdda206",
+  "DOCUMENTATION.md": "64e16419334301ecb302d07f7f497237f4c22e9aedc8245fa6f2dce454e04a02",
+  "gateway/warehouse-client.mjs": "466d928990510f99a066f8eef93d6682136adb4bd0ef7c4c075d509d0c82c38a",
+  "gateway/ai.mjs": "7780200c043833ae84e6951e30a24ea838c2cdb20da6e07146cfa0dfafdea6c9",
+  "gateway/config.example.json": "f835e9d94be73325f3770035c067a4fb8edb8de0776b75e30c6144978a685f6b",
+  "gateway/gateway.test.mjs": "68cf96fbbf5b226561483054e5658454b0f265e8ca1cccd88bff38f8e50724b9",
+  "gateway/store.mjs": "356a3f69a5304b23dc48efe5851ac3e37e4b4956d43c63ecdee25f222fa05abe",
+  "gateway/server.mjs": "9dbb2193e370ad4d10f411a9d547560c85fd208758b769298ffa6ab4f7b0e409",
+  "gateway/presentation.mjs": "6e642c2edb24eac21a2fe894895ce3e30b79a01418cc6a535575bf924da4ba6a",
+  "gateway/model.mjs": "63fdc170edb4ddc2495e89a8e25e364278002494d000b4fd24932e372e158ed2",
+  "src/MainForm.Module.bsl": "46a70d4a14150c4827ef6a05b909d5eb5b943f094b1ae05964225635b5e1feb8"
+}

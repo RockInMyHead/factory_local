@@ -1,0 +1,4 @@
+*.local.json
+private-onec-data/
+*.cfe
+__pycache__/

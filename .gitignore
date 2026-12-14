@@ -1,0 +1,61 @@
+# Logs
+logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+node_modules
+dist
+dist-ssr
+*.local
+*.tsbuildinfo
+
+# Секреты и локальные данные
+.env
+.env.*
+!.env.example
+server/.env
+data/
+.openclaw/memory/*.db*
+**/.openclaw/memory/*.db*
+.openclaw/memory/logs/
+.openclaw/workspace/wiki/chunks/
+.openclaw/workspace/wiki/sources/
+.openclaw/workspace/wiki/summaries/
+
+# Editor directories and files
+.vscode/*
+!.vscode/extensions.json
+.idea
+.DS_Store
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+
+# Server data (DB files - DO NOT SYNC)
+server/data/
+# Downloadable installers are deployed to the server, not committed to GitHub.
+public/downloads/*
+!public/downloads/warehouse-tracker-pilot-checklist.txt
+desktop/release/
+desktop/.build/
+.superdesign/tmp/
+
+tools/openclaw-memory/datasets/
+*.pem
+*.key
+*.jks
+*.keystore
+*.apk
+*.dump
+*.db*
+outputs/
+
+# Локальные компоненты печати
+/print-bridge/
+/tools/install-qr-print-agent-windows.ps1

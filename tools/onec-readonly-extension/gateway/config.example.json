@@ -1,0 +1,28 @@
+{
+  "port": 3136,
+  "directory": "./private-onec-data",
+  "scopes": [
+    {
+      "connectionId": "erp-pilot",
+      "role": "publisher",
+      "tokenEnv": "OF_1C_PUBLISH_TOKEN"
+    },
+    {
+      "connectionId": "erp-pilot",
+      "role": "reader",
+      "tokenEnv": "OF_1C_READ_TOKEN"
+    },
+    {
+      "connectionId": "erp-pilot",
+      "role": "chat",
+      "tokenEnv": "OF_1C_CHAT_TOKEN"
+    }
+  ],
+  "ai": {
+    "enabled": false,
+    "disclosureApproved": false,
+    "model": "deepseek-flash",
+    "apiKeyEnv": "OF_1C_AI_KEY",
+    "provider": "deepseek"
+  }
+}

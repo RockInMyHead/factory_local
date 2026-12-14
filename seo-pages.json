@@ -1,0 +1,79 @@
+[
+  {"path": "/solutions/employee-tracking", "title": "Трекеры сотрудников на складе: позиции и маршруты — Open Factory", "description": "Трекинг сотрудников на карте склада: последние координаты, история перемещений и тепловая карта. Возможности Open Factory, требования к оборудованию и условия пилота.", "imageAsset": "seo-warehouse-plan.webp", "indexable": true},
+  {"path":"/guides/warehouse-plan","title":"Как составить план склада и расставить стеллажи — Open Factory","description":"Замеры помещения, пример 2D и 3D интерфейса, проверка расстановки стеллажей и чек-лист запуска участка склада.","imageAsset":"seo-warehouse-plan.webp","indexable":true},
+  {"path":"/guides/warehouse-labeling","title":"Как маркировать ячейки, палеты и коробки — Open Factory","description":"Различия адреса места и ID объекта, примеры обозначений, проверка QR-этикеток и типичные ошибки маркировки склада.","imageAsset":"seo-addressed-storage.webp","indexable":true},
+  {"path":"/guides/find-product-address-qr","title":"Как найти товар по адресу и QR-коду на складе — Open Factory","description":"Пошаговый сценарий поиска товара, чтения адреса, сверки QR и разбора расхождений с примером реального демо.","imageAsset":"seo-product-search.webp","indexable":true},
+  {"path":"/guides/warehouse-map-or-wms","title":"Карта склада или WMS: что выбрать — Open Factory","description":"Когда достаточно наглядной карты склада, когда изучать WMS и как сравнить решения на одном участке без неподтверждённых обещаний.","imageAsset":"seo-warehouse-plan.webp","indexable":true},
+  {"path":"/guides/pallet-accounting","title":"Учёт палет на складе: размещение и перемещение — Open Factory","description":"Как вести учёт палет: собственный ID, содержимое, место на стеллаже или полу и проверка после перемещения. Практический пример и возможности Open Factory.","imageAsset":"seo-pallet-accounting.webp","indexable":true},
+  {"path":"/guides/warehouse-movement-log","title":"Перемещение товаров на складе: как вести журнал — Open Factory","description":"Что фиксировать при перемещении товара: откуда, куда, сколько и кто выполнил операцию. Пример записи, сверка адреса и журнал движений Open Factory.","imageAsset":"seo-warehouse-movements.webp","indexable":true},
+  {
+    "path": "/",
+    "title": "Open Factory — 3D-карта и управление складом",
+    "description": "Управляйте складом на наглядной 3D-карте: зоны, стеллажи, товары, QR-коды и перемещения в одной системе. Посмотрите возможности Open Factory.",
+    "indexable": true
+  },
+  {
+    "path": "/solutions/addressed-storage",
+    "title": "Адресное хранение на складе — программа Open Factory",
+    "imageAsset": "seo-addressed-storage.webp",
+    "description": "Организуйте адресное хранение: помещения, стеллажи, ярусы, палеты и товары на карте склада. Посмотрите сценарий работы и демо Open Factory.",
+    "indexable": true
+  },
+  {
+    "path": "/solutions/warehouse-product-search",
+    "title": "Поиск товара на складе и его расположения — Open Factory",
+    "imageAsset": "seo-product-search.webp",
+    "description": "Находите товар по названию, ID и описанию, проверяйте место хранения на карте склада. Карточки объектов и QR-маркировка в Open Factory.",
+    "indexable": true
+  },
+  {
+    "path": "/solutions/3d-warehouse-plan",
+    "title": "План склада онлайн: расстановка стеллажей в 2D и 3D — Open Factory",
+    "imageAsset": "seo-warehouse-plan.webp",
+    "description": "Создайте план помещения склада онлайн: размеры, стены, стеллажи, палеты и коробки. Проверяйте расположение в 2D и 3D с Open Factory.",
+    "indexable": true
+  },
+  {
+    "path": "/cookies",
+    "title": "Политика cookie — Open Factory",
+    "description": "Как Open Factory использует файлы cookie и как управлять согласием на их использование.",
+    "indexable": true
+  },
+  {
+    "path": "/guides/addressed-storage-start",
+    "title": "Как организовать адресное хранение на складе: инструкция — Open Factory",
+    "description": "С чего начать внедрение адресного хранения: выбор участка, схема адресов ячеек, маркировка, перемещения и чек-лист проверки. Практическая инструкция.",
+    "imageAsset": "seo-addressed-storage.webp",
+    "indexable": true
+  },
+  {
+    "path": "/legal/terms",
+    "title": "Пользовательское соглашение — Open Factory",
+    "description": "Условия использования сервиса Open Factory и права пользователей.",
+    "indexable": true
+  },
+  {
+    "path": "/legal/privacy",
+    "title": "Политика конфиденциальности — Open Factory",
+    "description": "Порядок обработки и защиты информации пользователей Open Factory.",
+    "indexable": true
+  },
+  {
+    "path": "/legal/personal-data",
+    "title": "Согласие на обработку персональных данных — Open Factory",
+    "description": "Условия согласия на обработку персональных данных в Open Factory.",
+    "indexable": true
+  },
+  {
+    "path": "/pricing",
+    "title": "Тарифы Open Factory — склад и подключение 1С",
+    "description": "14 дней бесплатно без карты. Подключение 1С от 30 000 ₽/мес. Пилот на месяц засчитывается в подписку. Цены без НДС.",
+    "indexable": true
+  },
+  {
+    "path": "/demo",
+    "title": "Демо склада Open Factory без регистрации",
+    "description": "Откройте демонстрационный склад: карта, стеллажи, товары, поиск и QR. Попробуйте на своём складе 14 дней бесплатно без карты.",
+    "indexable": true
+  }
+]
