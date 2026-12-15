@@ -1,5 +1,5 @@
 import { useWarehouseSaveStatus } from '@/store/warehouseSaveStatus';
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   useWarehouseStore,
   buildWarehouseSnapshotFromState,
@@ -107,6 +107,9 @@ export async function putWarehouseState(token: string) {
   warehouseSaveQueues.set(key, { promise, sequence });
   try {
     const response = await promise;
+    if (auth.user?.companyId && useAuthStore.getState().user?.companyId === auth.user.companyId) {
+      useWarehouseSaveStatus.setState({savedLayout: {companyId: auth.user.companyId, shelves: body.shelves ?? []}});
+    }
     if (warehouseSaveQueues.get(key)?.sequence === sequence && buildCurrentWarehousePersistenceSignature() === savedSignature) useWarehouseSaveStatus.setState({state:"saved",dirty:false,savedAt:Date.now()});
     window.dispatchEvent(new Event("warehouse-saved"));
     return response;
@@ -131,6 +134,7 @@ export function useWarehouseSync(token: string | null) {
   currentToken.current = token;
   // Refreshing credentials does not change the warehouse being edited.
   const scopeKey = token && user?.companyId ? `${user.companyId}:${user.id}` : null;
+  const [load, setLoad] = useState<{ key: string | null; status: 'ready' | 'error' }>();
   const hydrated = useRef(false);
   const userEditedWhileLoading = useRef(false);
   const isApplyingSnapshot = useRef(false);
@@ -152,6 +156,8 @@ export function useWarehouseSync(token: string | null) {
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = (await res.json()) as WarehouseSnapshot;
         if (cancelled) return;
+        useWarehouseSaveStatus.setState({savedLayout: {companyId: user.companyId, shelves: data.shelves ?? []}});
+        setLoad({ key: scopeKey, status: 'ready' });
         const stockSignature=(items:WarehouseSnapshot['items'])=>JSON.stringify(items.map(i=>[i.id,i.quantity??1]).sort((a,b)=>String(a[0]).localeCompare(String(b[0]))));
         const edited=userEditedWhileLoading.current||buildCurrentWarehousePersistenceSignature()!==loadingSignature;
         if(scopeKey&&(!edited||stockSignature(buildCurrentWarehouseSnapshot().items)===stockSignature(data.items??[])))warehouseProductionVersions.set(scopeKey,data.productionStockVersion??0);
@@ -187,6 +193,7 @@ export function useWarehouseSync(token: string | null) {
           isApplyingSnapshot.current = false;
         }
       } catch (e) {
+        if (!cancelled) setLoad({ key: scopeKey, status: 'error' });
         console.error('Склад: не удалось загрузить', e);
       } finally {
         if (!cancelled) hydrated.current = true;
@@ -256,4 +263,5 @@ export function useWarehouseSync(token: string | null) {
       if (timer) clearTimeout(timer);
     };
   }, [scopeKey]);
+  return load?.key === scopeKey ? load.status : 'loading';
 }

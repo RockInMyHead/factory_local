@@ -1,3 +1,5 @@
+import { hasPrintAccount, legacyPrintTemplatesAvailable } from '@/lib/printAccount.js';
+import { importBrowserTemplates } from '@/lib/printTemplates';
 import { BrandIcon } from '@/components/product/BrandIcon';
 import { WarehouseHeader } from '@/components/warehouse/WarehouseHeader';
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type PointerEvent, type ReactNode } from 'react';
@@ -60,6 +62,7 @@ const SAMPLE_VALUES: Record<PrintTemplateFieldKey, string> = {
   location: 'Стеллаж 1, ярус 2, слот 3',
   dimensions: '300x400x250 мм',
   quantity: '12 шт.',
+  batchNumber: 'П-001',
   weight: '18 кг',
   contentsCount: '4 объекта',
   printedAt: '26.06.2026, 14:30',
@@ -315,9 +318,9 @@ export default function PrintConstructor({ demoMode = false }: { demoMode?: bool
     setSelectedElementId(null);
   };
 
-  const saveAndUse = () => {
-    savePrintTemplates(templates);
-    setSelectedPrintTemplateId(activeTemplate.id);
+  const saveAndUse = async () => {
+    if (await savePrintTemplates(templates, activeTemplate.id) === false) return;
+    if (!hasPrintAccount()) setSelectedPrintTemplateId(activeTemplate.id);
     toast.success(`Шаблон выбран для печати: ${activeTemplate.name}`);
   };
 
@@ -392,6 +395,19 @@ export default function PrintConstructor({ demoMode = false }: { demoMode?: bool
         <section className="order-2 flex flex-col gap-4 lg:order-1">
           <EditorCard icon={FileText} title="Шаблон" description="Название и формат этикетки">
             <div className="space-y-3">
+              {hasPrintAccount() && legacyPrintTemplatesAvailable() && (
+                <Button type="button" variant="outline" onClick={async () => {
+                  try {
+                    const imported = await importBrowserTemplates(templates);
+                    setTemplates(imported.templates);
+                    setActiveId(imported.selectedId);
+                    setSelectedElementId(null);
+                    toast.success('Шаблоны добавлены в аккаунт');
+                  } catch (error) {
+                    toast.error(error instanceof Error ? error.message : 'Не удалось перенести шаблоны');
+                  }
+                }}>Перенести шаблоны из этого браузера</Button>
+              )}
               <Select value={activeTemplate.id} onValueChange={(value) => { setActiveId(value); setSelectedElementId(null); }}>
                 <SelectTrigger className={constructorSelectClass}><SelectValue placeholder="Выберите шаблон" /></SelectTrigger>
                 <SelectContent>{templates.map((template) => <SelectItem key={template.id} value={template.id}>{template.name}</SelectItem>)}</SelectContent>
@@ -615,7 +631,7 @@ export default function PrintConstructor({ demoMode = false }: { demoMode?: bool
           )}
           </EditorCard>
 
-          <div className="flex gap-2 border border-[#c9d9ec] bg-[#f5f9ff] p-3 text-[11px] leading-5 text-[#58709a]"><Info className="mt-0.5 h-4 w-4 shrink-0 text-[#337fc8]" /><span>Изменения сохраняются в этом браузере. Нажмите «Сохранить и использовать», чтобы выбрать шаблон для печати.</span></div>
+          <div className="flex gap-2 border border-[#c9d9ec] bg-[#f5f9ff] p-3 text-[11px] leading-5 text-[#58709a]"><Info className="mt-0.5 h-4 w-4 shrink-0 text-[#337fc8]" /><span>{hasPrintAccount() ? 'Шаблоны сохраняются в вашем аккаунте.' : 'Изменения сохраняются в этом браузере.'} Нажмите «Сохранить и использовать», чтобы выбрать шаблон для печати.</span></div>
         </section>
         </div>
       </div>

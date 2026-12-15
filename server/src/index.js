@@ -22,6 +22,7 @@ import { randomInt, randomBytes, randomUUID } from 'node:crypto';
 import {
   initWarehouseSchema,
   getWarehouseState,
+  getWarehouseSalesItems,
   saveWarehouseState,
   searchItems,
   getMobileItemInfo,
@@ -4345,6 +4346,19 @@ app.post('/api/warehouse/import', authMiddleware, requirePermission('edit_wareho
     if(result.limited)return res.status(403).json({code:'TRIAL_IMPORT_LIMIT',error:`В пробном периоде можно загрузить до 100 товаров. Чтобы загрузить все, выберите тариф`,remaining:result.remaining});
     res.json(result);
   }catch(e){console.error(e);res.status(500).json({error:'Не удалось импортировать товары'});}
+});
+
+app.get('/api/warehouse/virtual-stock', authMiddleware, requirePermission('view_warehouse'), (req, res) => {
+  if (!req.user.companyId) return res.status(403).json({ error: 'Выберите склад компании' });
+  try {
+    const items = getWarehouseSalesItems(db, req.user.companyId)
+      .map(({ id, name, oneCId, quantity }) => ({ id, name, oneCId, quantity }));
+    res.set('Cache-Control', 'private, no-store');
+    res.json({ items });
+  } catch (error) {
+    console.error(error);
+    res.status(500).json({ error: 'Не удалось получить остатки для продаж' });
+  }
 });
 
 app.get('/api/warehouse/state', authMiddleware, requirePermission('view_warehouse'), (req, res) => {

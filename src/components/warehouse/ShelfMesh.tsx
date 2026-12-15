@@ -1,3 +1,4 @@
+import { PalletBoxDrag } from './PalletBoxDrag';
 import { memo, useCallback, useEffect, useRef, useMemo, useState } from 'react';
 import { sameRecords } from './scenePerformance';
 import {
@@ -20,6 +21,7 @@ import {
   MIN_ITEM_DIM_M,
   buildShelfItemTargetId,
   getShelfLevelY,
+  getShelfLevelHeight,
   getShelfTotalHeight,
 } from '@/store/warehouseStore';
 import { canUser, useAuthStore, useCanEditWarehouse } from '@/store/authStore';
@@ -27,13 +29,11 @@ import { ThreeEvent, useThree } from '@react-three/fiber';
 import { Line } from '@react-three/drei';
 import { Group } from 'three';
 import * as THREE from 'three';
-import { toast } from 'sonner';
 import { BoxMesh } from './BoxMesh';
-import { createAutoMoveTask } from '@/lib/taskApi';
-import { putWarehouseState } from '@/hooks/useWarehouseSync';
 import { PalletModel } from './PalletModel';
+import { getPalletCargoAreas, PalletItemsMesh } from './PalletItemsMesh';
 import { layoutPalletBoxes } from './palletBoxLayout';
-import { palletCargoHeight } from '@/store/warehouseCopyPlacement';
+import { placePalletBox, saveBoxAndRequestMove } from './placePalletBox';
 import { DragProjectionGuide } from './DragProjectionGuide';
 import { usePlacementAssist } from './placementAssist';
 import { snapWarehouseDrag } from './dragSnap';
@@ -53,6 +53,8 @@ const POST_SIZE = 0.08;
 const ITEM_RENDER_GAP = 0.002;
 
 const shelfDragPoint = new THREE.Vector3();
+
+const ignoreBoxDetailRaycast = () => {};
 
 export const ShelfMesh = memo(({ shelf, pallets, boxes, items }: ShelfMeshProps) => {
   const { camera, gl } = useThree();
@@ -74,7 +76,6 @@ export const ShelfMesh = memo(({ shelf, pallets, boxes, items }: ShelfMeshProps)
   const removeItem = useWarehouseStore((s) => s.removeItem);
   const addPallet = useWarehouseStore((s) => s.addPallet);
   const addBox = useWarehouseStore((s) => s.addBox);
-  const addBoxToPallet = useWarehouseStore((s) => s.addBoxToPallet);
   const openAddItemDialog = useWarehouseStore((s) => s.openAddItemDialog);
   const setShelfPosition = useWarehouseStore((s) => s.setShelfPosition);
   const setObjectRotationDragging = useWarehouseStore((s) => s.setObjectRotationDragging);
@@ -263,81 +264,39 @@ export const ShelfMesh = memo(({ shelf, pallets, boxes, items }: ShelfMeshProps)
   const handleShelfClick = (level: number, slot?: number) => (e: ThreeEvent<MouseEvent>) => {
     e.stopPropagation();
     if (suppressShelfClickRef.current) return;
-    if (selectedTool === 'delete' && canEditWarehouse) { confirmRemoveShelf(); return; }
-    if (!canEditWarehouse) {
-      if (selectedTool === 'select' || selectedTool === 'move' || selectedTool === 'rotate') selectShelf(shelf.id);
-      return;
-    }
-    if (selectedTool === 'rotate') {
+    if (selectedTool === 'select' || selectedTool === 'move' || selectedTool === 'rotate') {
       selectShelf(shelf.id);
       return;
     }
-    if (selectedTool === 'move') {
-      selectShelf(shelf.id);
-      return;
-    }
+    if (!canEditWarehouse) return;
+    if (selectedTool === 'delete') { confirmRemoveShelf(); return; }
     if (selectedTool === 'pallet') addPallet(shelf.id, level, slot);
     else if (selectedTool === 'box') {
       const boxName = `Коробка ${boxes.length + 1}`;
       const createdBoxId = addBox(shelf.id, level);
       if (createdBoxId && canCreateAutoTasks && token) {
-        void putWarehouseState(token)
-          .then(() =>
-            createAutoMoveTask(token, {
-              objectType: 'box',
-              objectId: createdBoxId,
-              objectName: boxName,
-              sourceQrId: boxName,
-              target: {
-                shelfId: shelf.id,
-                shelfLevel: level,
-                shelfSlot: slot ?? 0,
-                label: `${shelf.name || 'Стеллаж'}, ярус ${level + 1}, ячейка ${(slot ?? 0) + 1}`,
-                qrId: shelf.name,
-              },
-            }),
-          )
-          .then(() => toast.success('Сотруднику назначена задача на перенос коробки'))
-          .catch((err) => {
-            console.error('Не удалось сохранить коробку перед созданием задачи', err);
-            toast.error('Коробка добавлена, но задачу создать не удалось: склад не сохранился');
-          });
+        void saveBoxAndRequestMove(token, {
+          objectType: 'box',
+          objectId: createdBoxId,
+          objectName: boxName,
+          sourceQrId: boxName,
+          target: {
+            shelfId: shelf.id,
+            shelfLevel: level,
+            shelfSlot: slot ?? 0,
+            label: `${shelf.name || 'Стеллаж'}, ярус ${level + 1}, ячейка ${(slot ?? 0) + 1}`,
+            qrId: shelf.name,
+          },
+        });
       }
     }
     else if (selectedTool === 'item') openAddItemDialog(buildShelfItemTargetId(shelf.id, level, slot ?? 0));
-    else if (selectedTool === 'select') {
-      if (slot !== undefined) selectItem(`shelf-slot:${shelf.id}:${level}:${slot}`, 'shelfSlot', true);
-      else selectItem(`shelf-level:${shelf.id}:${level}`, 'shelfLevel', true);
-    }
   };
 
   const handlePalletClick = (palletId: string) => (e: ThreeEvent<MouseEvent>) => {
     e.stopPropagation();
     if (selectedTool === 'box' && canEditWarehouse) {
-      const pallet = pallets.find((candidate) => candidate.id === palletId);
-      const boxName = `Коробка ${boxes.length + 1}`;
-      const createdBoxId = addBoxToPallet(palletId);
-      if (createdBoxId && canCreateAutoTasks && token && pallet) {
-        void putWarehouseState(token)
-          .then(() =>
-            createAutoMoveTask(token, {
-              objectType: 'box',
-              objectId: createdBoxId,
-              objectName: boxName,
-              sourceQrId: boxName,
-              target: {
-                palletId: pallet.id,
-                label: `${shelf.name || 'Стеллаж'}, ярус ${pallet.shelfLevel + 1}, палета ${pallet.name}`,
-                qrId: pallet.name,
-              },
-            }),
-          )
-          .then(() => toast.success('Сотруднику назначена задача на перенос коробки'))
-          .catch((err) => {
-            console.error('Не удалось сохранить коробку перед созданием задачи', err);
-            toast.error('Коробка добавлена, но задачу создать не удалось: склад не сохранился');
-          });
-      }
+      placePalletBox(palletId);
     }
     else if (selectedTool === 'item' && canEditWarehouse) openAddItemDialog(palletId);
     else if (selectedTool === 'delete' && canEditWarehouse) removePallet(palletId);
@@ -504,17 +463,9 @@ export const ShelfMesh = memo(({ shelf, pallets, boxes, items }: ShelfMeshProps)
               const pz = getShelfLevelPalletSlotZ(shelf, level, pallet.position ?? idx);
               const palletSize = getPalletRenderSize(pallet, shelf, slotW, slotD);
               const py = palletBottomY;
-              const palletItems = items.filter((i) => i.palletId === pallet.id);
-              const palletBoxes = levelBoxes.filter(b => b.parentPalletId === pallet.id);
-              const sortedLayers = [...new Set(palletItems.map((i) => i.layer))].sort((a, b) => a - b);
-              const layerBottomY = new Map<number, number>();
-              let deckTop = palletSize.sizeH;
-              for (const L of sortedLayers) {
-                layerBottomY.set(L, deckTop);
-                const heights = palletItems.filter((i) => i.layer === L).map((i) => i.sizeH);
-                const maxH = heights.length > 0 ? Math.max(...heights) : MIN_ITEM_DIM_M;
-                deckTop += maxH + 0.005;
-              }
+              const palletItems = items.filter((item) => item.palletId === pallet.id && !item.boxId);
+              const palletBoxes = levelBoxes.filter((box) => box.parentPalletId === pallet.id);
+              const cargo = getPalletCargoAreas(palletSize.sizeD, palletItems.length > 0, palletBoxes.length > 0);
 
               return (
                 <group key={pallet.id} position={[px, py, pz]} rotation={[0, pallet.rotation ?? 0, 0]}
@@ -530,14 +481,21 @@ export const ShelfMesh = memo(({ shelf, pallets, boxes, items }: ShelfMeshProps)
                     onClick={handlePalletClick(pallet.id)}
                   />
 
-                  {layoutPalletBoxes(palletBoxes, palletSize.sizeW, palletSize.sizeD, palletSize.sizeH,
-                    0, palletCargoHeight(shelf, level, palletSize.sizeH),
+                  {layoutPalletBoxes(
+                    palletBoxes,
+                    palletSize.sizeW,
+                    cargo.boxDepth,
+                    palletSize.sizeH,
+                    cargo.boxOffsetZ,
+                    level + 1 < tiers
+                      ? Math.max(MIN_ITEM_DIM_M, getShelfLevelHeight(shelf, level) - SHELF_BEAM_H - palletSize.sizeH - 0.024)
+                      : Infinity,
                   ).map(({ box, position, width: renderW, depth: renderD, height: renderH }) => {
                     const boxItems = items.filter((item) => item.boxId === box.id);
 
                     return (
+                      <PalletBoxDrag key={box.id} id={box.id} enabled={selectedTool === 'move' && canEditWarehouse}>
                       <group
-                        key={box.id}
                         position={position}
                         rotation={[0, box.rotation ?? 0, 0]}
                       >
@@ -548,7 +506,8 @@ export const ShelfMesh = memo(({ shelf, pallets, boxes, items }: ShelfMeshProps)
                             event.stopPropagation();
                             if (selectedTool === 'delete' && canEditWarehouse) removeBox(box.id);
                             else if (selectedTool === 'item' && canEditWarehouse) openAddItemDialog(box.id);
-                            else if (selectedTool === 'select' || selectedTool === 'move' || selectedTool === 'rotate') handleShelfContentClick(box.id, event.nativeEvent, () => selectItem(box.id, 'box'));
+                            else if (selectedTool === 'select' || selectedTool === 'box') selectItem(box.id, 'box', true);
+                            else if (selectedTool === 'move' || selectedTool === 'rotate') handleShelfContentClick(box.id, event.nativeEvent, () => selectItem(box.id, 'box', true));
                           }}
                         >
                           <boxGeometry args={[renderW, renderH, renderD]} />
@@ -579,67 +538,31 @@ export const ShelfMesh = memo(({ shelf, pallets, boxes, items }: ShelfMeshProps)
                           );
                         })}
                         {boxItems.length === 0 ? (
-                          <mesh position={[0, renderH / 2 + 0.006, 0]}>
+                          <mesh position={[0, renderH / 2 + 0.006, 0]} raycast={ignoreBoxDetailRaycast}>
                             <boxGeometry args={[renderW * 1.01, 0.01, renderD * 1.01]} />
                             <meshStandardMaterial color={focusMode ? '#b8c3d1' : box.condition === 'damaged' ? '#7f1d1d' : box.color} roughness={focusMode ? 0.92 : 0.82} />
                           </mesh>
                         ) : (
                           <group position={[0, renderH / 2 + 0.006, 0]}>
-                            <mesh position={[-renderW / 2, 0, 0]} rotation={[0, 0, 0.5]} castShadow>
+                            <mesh position={[-renderW / 2, 0, 0]} rotation={[0, 0, 0.5]} raycast={ignoreBoxDetailRaycast} castShadow>
                               <boxGeometry args={[renderW * 0.42, 0.012, renderD]} />
                               <meshStandardMaterial color={focusMode ? '#cbd5e1' : box.color} roughness={focusMode ? 0.92 : 0.86} />
                             </mesh>
-                            <mesh position={[renderW / 2, 0, 0]} rotation={[0, 0, -0.5]} castShadow>
+                            <mesh position={[renderW / 2, 0, 0]} rotation={[0, 0, -0.5]} raycast={ignoreBoxDetailRaycast} castShadow>
                               <boxGeometry args={[renderW * 0.42, 0.012, renderD]} />
                               <meshStandardMaterial color={focusMode ? '#cbd5e1' : box.color} roughness={focusMode ? 0.92 : 0.86} />
                             </mesh>
                           </group>
                         )}
                       </group>
+                      </PalletBoxDrag>
                     );
                   })}
 
-                  {sortedLayers.map((layerIdx) => {
-                    const layerItems = palletItems
-                      .filter((i) => i.layer === layerIdx)
-                      .sort((a, b) => a.position - b.position);
-
-                    const baseY = layerBottomY.get(layerIdx) ?? PALLET_H;
-
-                    return layerItems.map((item, i) => {
-                      const { x, z } = getItemGridPos(
-                        i,
-                        layerItems.length,
-                        palletSize.sizeW,
-                        palletSize.sizeD,
-                      );
-                      const yCenter = baseY + item.sizeH / 2;
-                      const isItemSelected = focusedItemId === item.id;
-                      const renderW = Math.max(MIN_ITEM_DIM_M, item.sizeW - ITEM_RENDER_GAP);
-                      const renderH = Math.max(MIN_ITEM_DIM_M, item.sizeH - ITEM_RENDER_GAP);
-                      const renderD = Math.max(MIN_ITEM_DIM_M, item.sizeD - ITEM_RENDER_GAP);
-                      return (
-                        <group key={item.id} position={[x, yCenter, z]} rotation={[0, item.rotation ?? 0, 0]}>
-                          {isItemSelected && (
-                            <mesh>
-                              <boxGeometry args={[renderW + 0.05, renderH + 0.05, renderD + 0.05]} />
-                              <meshBasicMaterial color="#f59e0b" transparent opacity={0.34} wireframe depthWrite={false} />
-                            </mesh>
-                          )}
-                          <mesh onClick={handleItemClick(item.id)}>
-                            <boxGeometry args={[renderW, renderH, renderD]} />
-                            <meshStandardMaterial
-                              color={isItemSelected ? '#f97316' : focusMode ? '#cbd5e1' : item.color}
-                              roughness={isItemSelected ? 0.28 : focusMode ? 0.72 : 0.35}
-                              metalness={isItemSelected ? 0.12 : 0.04}
-                              emissive={isItemSelected ? '#f59e0b' : '#000000'}
-                              emissiveIntensity={isItemSelected ? 0.75 : 0}
-                            />
-                          </mesh>
-                        </group>
-                      );
-                    });
-                  })}
+                  <PalletItemsMesh items={palletItems} width={palletSize.sizeW} depth={palletSize.sizeD}
+                    height={palletSize.sizeH} hasBoxes={palletBoxes.length > 0}
+                    selectedId={focusedItemId} muted={focusMode}
+                    onItemClick={(id, event) => handleItemClick(id)(event)} />
                 </group>
               );
             })}

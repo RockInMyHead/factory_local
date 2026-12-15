@@ -1,3 +1,5 @@
+import { toast } from 'sonner';
+import { hasPrintAccount, loadAccountTemplates, selectedAccountTemplateId, saveAccountTemplates, importAccountTemplates } from './printAccount.js';
 import type { WarehouseObjectType } from '@/store/warehouseStore';
 
 export type PrintTemplateElementKind = 'field' | 'text' | 'qr' | 'rect';
@@ -11,6 +13,7 @@ export type PrintTemplateFieldKey =
   | 'location'
   | 'dimensions'
   | 'quantity'
+  | 'batchNumber'
   | 'weight'
   | 'contentsCount'
   | 'printedAt';
@@ -46,6 +49,7 @@ export interface PrintObjectData {
   location: string;
   dimensions: string;
   quantity: string;
+  batchNumber?: string;
   weight: string;
   contentsCount: string;
   printedAt: string;
@@ -66,6 +70,7 @@ export const PRINT_FIELD_LABELS: Record<PrintTemplateFieldKey, string> = {
   location: 'Место',
   dimensions: 'Габариты',
   quantity: 'Количество',
+  batchNumber: 'Партия',
   weight: 'Вес',
   contentsCount: 'Содержимое',
   printedAt: 'Дата печати',
@@ -111,7 +116,19 @@ export function createTemplateElement(
   };
 }
 
+export function importBrowserTemplates(current: PrintTemplate[]) {
+  return importAccountTemplates(current, normalizePrintTemplate);
+}
+
+function syncTemplates(templates: PrintTemplate[], id: string) {
+  return saveAccountTemplates(templates, id, normalizePrintTemplate).then(() => true).catch(error => {
+    toast.error(error.message, {id: 'print-template-save'});
+    return false;
+  });
+}
+
 export function loadPrintTemplates(): PrintTemplate[] {
+  if (hasPrintAccount()) return loadAccountTemplates(normalizePrintTemplate, createDefaultPrintTemplate);
   if (typeof window === 'undefined') return [createDefaultPrintTemplate()];
   try {
     const parsed = JSON.parse(window.localStorage.getItem(PRINT_TEMPLATE_STORAGE_KEY) || '[]');
@@ -122,17 +139,20 @@ export function loadPrintTemplates(): PrintTemplate[] {
   }
 }
 
-export function savePrintTemplates(templates: PrintTemplate[]) {
+export function savePrintTemplates(templates: PrintTemplate[], selectedId = getSelectedPrintTemplateId()) {
+  if (hasPrintAccount()) return syncTemplates(templates, selectedId);
   if (typeof window === 'undefined') return;
   window.localStorage.setItem(PRINT_TEMPLATE_STORAGE_KEY, JSON.stringify(templates.map(normalizePrintTemplate).filter(Boolean)));
 }
 
 export function getSelectedPrintTemplateId(): string {
+  if (hasPrintAccount()) return selectedAccountTemplateId();
   if (typeof window === 'undefined') return '';
   return window.localStorage.getItem(PRINT_TEMPLATE_SELECTED_KEY) || '';
 }
 
 export function setSelectedPrintTemplateId(id: string) {
+  if (hasPrintAccount()) return syncTemplates(loadPrintTemplates(), id);
   if (typeof window === 'undefined') return;
   window.localStorage.setItem(PRINT_TEMPLATE_SELECTED_KEY, id);
 }
@@ -198,4 +218,36 @@ function normalizeElement(raw: unknown, paperWidthMm: number, paperHeightMm: num
 
 function clamp(value: number, min: number, max: number) {
   return Math.min(max, Math.max(min, value));
+}
+
+
+export function isOneCGuid(value: string) {
+  return /^\{?[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\}?$/i.test(value);
+}
+
+export function getBoxPrintContents(items: ReadonlyArray<{ name: string; batchNumber?: string; oneCId?: string }>, catalogCodes: Readonly<Record<string, string>> = {}) {
+  const names = items.map(item => item.name.trim()).filter(Boolean);
+  const batches = items.map(item => item.batchNumber?.trim()).filter(Boolean);
+  return {
+    contentsCount: [...new Set(names)].join('\n') || (items.length ? 'Без названия' : 'Пусто'),
+    objectId: [...new Set(items.map(item => {
+      const id = item.oneCId?.trim() || '';
+      return isOneCGuid(id) ? catalogCodes[id] : id;
+    }).filter(Boolean))].join('\n'),
+    batchNumber: [...new Set(batches)].join(', '),
+  };
+}
+
+export function formatItemPrintName(name: string, oneCId?: string, catalogCode?: string) {
+  const id = catalogCode?.trim() || oneCId?.trim();
+  return id && id !== name.trim() ? `${name} / ${id}` : name;
+}
+
+export function formatWarehousePrintLocation(
+  location: string,
+  rooms: ReadonlyArray<{ id: string; name: string }>,
+  roomId?: string | null,
+) {
+  const name = rooms.find(room => room.id === roomId)?.name.trim() || '';
+  return [name, location].filter(Boolean).join(' · ');
 }

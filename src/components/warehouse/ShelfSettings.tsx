@@ -62,6 +62,12 @@ export function ShelfSettings({ shelf, loads, onRemove, contents }: { shelf: She
       {section === 'levels' && <div className="space-y-3">
         <NumberControl label="Высота для всех ярусов" unit="мм" value={Math.round(shelf.levelHeight * 1000)} min={550} max={3500} step={50} onCommit={v => store.getState().setShelfLevelHeight(shelf.id, v / 1000)} />
         <p className="text-[11px] text-slate-500">Изменение этого значения заменит индивидуальные высоты.</p>
+        {!!shelf.removedTierHistory?.length && shelf.beamTiers < 14 && (
+          <button type="button" className="w-full rounded-xl border border-blue-300 bg-white p-2 text-sm font-semibold text-blue-800"
+            onClick={() => store.getState().restoreShelfLevel(shelf.id)}>
+            Восстановить ярус {Math.min(shelf.beamTiers, shelf.removedTierHistory.at(-1)!.level) + 1}
+          </button>
+        )}
         {Array.from({ length: shelf.beamTiers }, (_, level) => {
           const limit = getShelfLevelLoadLimitKg(shelf, level);
           const load = loads[level] ?? 0;

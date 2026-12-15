@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Html5Qrcode } from 'html5-qrcode';
+import { useNavigate } from 'react-router-dom';
+import { readLocationQrUrl } from '@/lib/warehouseLocationQr';
 import {
   useWarehouseStore,
   parseItemQrPayload,
@@ -188,6 +190,7 @@ interface ScanQrModalProps {
 }
 
 export const ScanQrModal = ({ open, onOpenChange }: ScanQrModalProps) => {
+  const navigate = useNavigate();
   const token = useAuthStore((s) => s.token);
   const items = useWarehouseStore((s) => s.items);
   const boxes = useWarehouseStore((s) => s.boxes);
@@ -399,6 +402,27 @@ export const ScanQrModal = ({ open, onOpenChange }: ScanQrModalProps) => {
 
   const applyDecoded = useCallback(
     async (text: string) => {
+      const locationQr = readLocationQrUrl(text);
+      if (locationQr) {
+        onOpenChange(false);
+        navigate('/app?' + new URLSearchParams({ locationQr }));
+        return;
+      }
+      let boxCode = text.trim();
+      try {
+        const url = new URL(boxCode, window.location.origin);
+        if (url.pathname.startsWith('/public/item/')) {
+          boxCode = decodeURIComponent(url.pathname.slice('/public/item/'.length));
+        }
+      } catch {
+        // Let the existing scanner handle malformed or legacy codes.
+      }
+      if (/^warehouse-object:[1-9]\d*:(box|item):.+$/.test(boxCode)) {
+        onOpenChange(false);
+        navigate('/public/item/' + encodeURIComponent(boxCode));
+        return;
+      }
+
       const parsed = parseItemQrPayload(text);
       if (parsed === null) {
         const raw = text.trim();
@@ -602,7 +626,7 @@ export const ScanQrModal = ({ open, onOpenChange }: ScanQrModalProps) => {
       toast.info('Данные из QR считаны, но объект не найден в текущем складе', { duration: 4500 });
       releaseScanner();
     },
-    [boxes, findScanTarget, floorZones, items, moveItemsToTarget, moveItemsToZone, movePalletToFloorZone, moveTargetObjectToTarget, persistScanMovement, releaseScanner, selectItem, setNavigationTargetFromItem, shelves, updateActiveTarget, updateQueuedItemScans],
+    [boxes, findScanTarget, floorZones, items, moveItemsToTarget, moveItemsToZone, movePalletToFloorZone, moveTargetObjectToTarget, navigate, onOpenChange, persistScanMovement, releaseScanner, selectItem, setNavigationTargetFromItem, shelves, updateActiveTarget, updateQueuedItemScans],
   );
   const applyDecodedFromImage = useCallback(
     async (file: File) => {
@@ -910,7 +934,7 @@ export const ScanQrModal = ({ open, onOpenChange }: ScanQrModalProps) => {
                     }
                   }}
                   className="min-h-[96px] font-mono text-sm"
-                  placeholder='Вставьте JSON из QR или наведите USB-сканер сюда...'
+                  placeholder="Вставьте ссылку или данные QR-кода"
                 />
                 <div className="flex flex-wrap gap-2 sm:hidden">
                   <input

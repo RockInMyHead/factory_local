@@ -1,3 +1,4 @@
+import { PalletBoxDrag } from './PalletBoxDrag';
 import { useRef, useState } from 'react';
 import { Html } from '@react-three/drei';
 import { ThreeEvent } from '@react-three/fiber';
@@ -11,12 +12,11 @@ import {
   PALLET_SLOT_X,
   normalizePalletName,
 } from '@/store/warehouseStore';
-import { canUser, useAuthStore, useCanEditWarehouse } from '@/store/authStore';
-import { createAutoMoveTask } from '@/lib/taskApi';
-import { putWarehouseState } from '@/hooks/useWarehouseSync';
-import { toast } from 'sonner';
+import { useCanEditWarehouse } from '@/store/authStore';
 import { PalletModel } from './PalletModel';
+import { getPalletCargoAreas, PalletItemsMesh } from './PalletItemsMesh';
 import { layoutPalletBoxes } from './palletBoxLayout';
+import { placePalletBox } from './placePalletBox';
 import { DragProjectionGuide } from './DragProjectionGuide';
 import { useGroundObjectDrag } from './useGroundObjectDrag';
 
@@ -35,22 +35,22 @@ export const GroundPalletMesh = ({ pallet, boxes, shadowsEnabled = false }: Grou
   const highlightedItemId = useWarehouseStore((s) => s.highlightedItemId);
   const highlightedObjectType = useWarehouseStore((s) => s.highlightedObjectType);
   const selectItem = useWarehouseStore((s) => s.selectItem);
+  const removeBox = useWarehouseStore((s) => s.removeBox);
+  const removeItem = useWarehouseStore((s) => s.removeItem);
   const removePallet = useWarehouseStore((s) => s.removePallet);
   const openAddItemDialog = useWarehouseStore((s) => s.openAddItemDialog);
-  const addBoxToPallet = useWarehouseStore((s) => s.addBoxToPallet);
   const items = useWarehouseStore((s) => s.items);
   const canEditWarehouse = useCanEditWarehouse();
-  const token = useAuthStore((s) => s.token);
-  const user = useAuthStore((s) => s.user);
-  const canCreateAutoTasks = Boolean(token && user && canUser(user, 'manage_employees'));
 
   const [x, z] = pallet.groundPosition ?? [0, 0];
   const w = pallet.sizeW ?? PALLET_SLOT_X;
   const d = pallet.sizeD ?? PALLET_DEPTH_M;
   const h = pallet.sizeH ?? PALLET_H;
   const drag = useGroundObjectDrag({ id: pallet.id, kind: 'pallet', position: [x, z], width: w, depth: d, rotation: pallet.rotation ?? 0, roomId: pallet.roomId, floorIndex: pallet.floorIndex, enabled: canEditWarehouse && selectedTool === 'move' });
-  const palletItems = items.filter((item) => item.palletId === pallet.id);
+  const palletItems = items.filter((item) => item.palletId === pallet.id && !item.boxId);
   const palletBoxes = boxes.filter((box) => box.parentPalletId === pallet.id);
+  const cargo = getPalletCargoAreas(d, palletItems.length > 0, palletBoxes.length > 0);
+  const focusedItemId = selectedObjectType === 'item' ? selectedItemId : highlightedObjectType === 'item' ? highlightedItemId : null;
   const palletName = normalizePalletName(pallet.name, 0);
   const isSelected =
     (selectedObjectType === 'pallet' && selectedItemId === pallet.id) ||
@@ -68,29 +68,7 @@ export const GroundPalletMesh = ({ pallet, boxes, shadowsEnabled = false }: Grou
     if (selectedTool === 'delete' && canEditWarehouse) {
       removePallet(pallet.id);
     } else if (selectedTool === 'box' && canEditWarehouse) {
-      const boxName = `Коробка ${boxes.length + 1}`;
-      const createdBoxId = addBoxToPallet(pallet.id);
-      if (createdBoxId && canCreateAutoTasks && token) {
-        void putWarehouseState(token)
-          .then(() =>
-            createAutoMoveTask(token, {
-              objectType: 'box',
-              objectId: createdBoxId,
-              objectName: boxName,
-              sourceQrId: boxName,
-              target: {
-                palletId: pallet.id,
-                label: `Палета ${pallet.name}`,
-                qrId: pallet.name,
-              },
-            }),
-          )
-          .then(() => toast.success('Сотруднику назначена задача на перенос коробки'))
-          .catch((err) => {
-            console.error('Не удалось сохранить коробку перед созданием задачи', err);
-            toast.error('Коробка добавлена, но задачу создать не удалось: склад не сохранился');
-          });
-      }
+      placePalletBox(pallet.id);
     } else if (selectedTool === 'item' && canEditWarehouse) {
       openAddItemDialog(pallet.id);
     } else {
@@ -102,8 +80,8 @@ export const GroundPalletMesh = ({ pallet, boxes, shadowsEnabled = false }: Grou
     {drag.dragging && <DragProjectionGuide to={[x, z]} floorY={0} width={w} depth={d} rotation={pallet.rotation ?? 0} guides={drag.guides} />}
     <group
       ref={ref}
-      position={[x, 0, z]}
       userData={{ warehousePalletId: pallet.id }}
+      position={[x, 0, z]}
       rotation={[0, pallet.rotation ?? 0, 0]}
       onClick={handleClick}
       onPointerDown={drag.onPointerDown}
@@ -119,15 +97,14 @@ export const GroundPalletMesh = ({ pallet, boxes, shadowsEnabled = false }: Grou
     >
       <PalletModel width={w} depth={d} height={h} damaged={pallet.condition === 'damaged'} selected={isSelected} focusMode={mutedByFocus} shadowsEnabled={shadowsEnabled} />
 
-      {layoutPalletBoxes(palletBoxes, w, d, h).map(({ box, position, width, height, depth }) => {
+      {layoutPalletBoxes(palletBoxes, w, cargo.boxDepth, h, cargo.boxOffsetZ).map(({ box, position, width, height, depth }) => {
         return (
+          <PalletBoxDrag key={box.id} id={box.id} enabled={selectedTool === 'move' && canEditWarehouse}>
           <mesh
-            key={box.id}
-            onPointerDown={(event) => { if (selectedTool === 'move') event.stopPropagation(); }}
-            onClick={(event) => {
-              if (selectedTool === 'delete') return;
-              event.stopPropagation();
-              if (selectedTool === 'item' && canEditWarehouse) openAddItemDialog(box.id);
+            onClick={(e) => {
+              e.stopPropagation();
+              if (selectedTool === 'delete' && canEditWarehouse) removeBox(box.id);
+              else if (selectedTool === 'item' && canEditWarehouse) openAddItemDialog(box.id);
               else selectItem(box.id, 'box', selectedTool !== 'move');
             }}
             castShadow={shadowsEnabled}
@@ -136,10 +113,21 @@ export const GroundPalletMesh = ({ pallet, boxes, shadowsEnabled = false }: Grou
             rotation={[0, box.rotation ?? 0, 0]}
           >
             <boxGeometry args={[width, height, depth]} />
-            <meshStandardMaterial color={palletFocusMode ? '#cbd5e1' : box.condition === 'damaged' ? '#991b1b' : box.color} roughness={palletFocusMode ? 0.92 : 0.8} metalness={palletFocusMode ? 0 : 0.08} />
+            <meshStandardMaterial emissive={selectedItemId === box.id && selectedObjectType === 'box' ? '#2563eb' : '#000000'} emissiveIntensity={0.4} color={palletFocusMode ? '#cbd5e1' : box.condition === 'damaged' ? '#991b1b' : box.color} roughness={palletFocusMode ? 0.92 : 0.8} metalness={palletFocusMode ? 0 : 0.08} />
           </mesh>
+          </PalletBoxDrag>
         );
       })}
+      <PalletItemsMesh items={palletItems} width={w} depth={d} height={h} hasBoxes={palletBoxes.length > 0}
+        selectedId={focusedItemId} muted={mutedByFocus} shadowsEnabled={shadowsEnabled}
+        onItemClick={(id, event) => {
+          if (selectedTool === 'move' && canEditWarehouse) return;
+          event.stopPropagation();
+          if (drag.suppressClickRef.current) return;
+          if (selectedTool === 'delete' && canEditWarehouse) removeItem(id);
+          else if (selectedTool === 'item' && canEditWarehouse) openAddItemDialog(pallet.id);
+          else selectItem(id, 'item');
+        }} />
 
       {shadowsEnabled && (
         <mesh position={[0, -0.006, 0]} rotation={[-Math.PI / 2, 0, 0]}>

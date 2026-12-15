@@ -6,6 +6,7 @@ import {
   getMobileItemInfo,
   getPublicItemInfo,
   getWarehouseState,
+  getWarehouseSalesItems,
   initWarehouseSchema,
   applyMobileItemAction,
   logEmployeeAction,
@@ -522,4 +523,62 @@ test('1C item ID survives saving and reloading a warehouse and can be cleared', 
   } finally {
     db.close();
   }
+});
+
+test('virtual stock excludes hidden placements and retains the flag after a legacy save', () => {
+  const db = createDb();
+  const fixture = baseSnapshot();
+  fixture.items[0].hiddenForSales = true;
+  fixture.items[1].name = fixture.items[0].name;
+  saveWarehouseState(db, 1, fixture);
+  saveWarehouseState(db, 2, baseSnapshot());
+  const physical = getWarehouseState(db, 1);
+  assert.equal(physical.items.length, 2);
+  assert.equal(physical.items.find(item=>item.id==='item_pallet_1').hiddenForSales, true);
+  assert.equal(getWarehouseSalesItems(db, 2).length, 2);
+  const legacy = { ...physical, items: physical.items.map(({hiddenForSales,...item})=>item) };
+  saveWarehouseState(db, 1, legacy);
+  assert.deepEqual(getWarehouseSalesItems(db, 1).map(item=>item.id), ['ground_item_1']);
+  const edited = getWarehouseState(db, 1);
+  edited.items.find(item=>item.id==='item_pallet_1').hiddenForSales = false;
+  saveWarehouseState(db, 1, edited);
+  assert.equal(getWarehouseSalesItems(db, 1).length, 2);
+});
+
+test('keeps unpacked items unassigned across saves and clears the marker on placement', () => {
+  const db = createDb();
+  try {
+    const snapshot = baseSnapshot();
+    const [item] = snapshot.items;
+    Object.assign(item, { shelfId: null, boxId: null, palletId: null, groundPosition: null, pendingPlacement: [2,3] });
+    saveWarehouseState(db, 1, snapshot);
+    const saved = getWarehouseState(db, 1);
+    const unpacked = saved.items.find(row => row.id === item.id);
+    assert.deepEqual(unpacked.pendingPlacement, [2,3]);
+    assert.equal(unpacked.quantity, item.quantity ?? 1);
+    unpacked.groundPosition = [2,3];
+    saveWarehouseState(db, 1, saved);
+    assert.equal(getWarehouseState(db, 1).items.find(row => row.id === item.id).pendingPlacement, undefined);
+  } finally { db.close(); }
+});
+
+test('a rack box and its saved contents resolve by the company-scoped QR', () => {
+  const db = createDb();
+  const snapshot = baseSnapshot();
+  const box = { ...snapshot.boxes[0], id: 'rack-box', name: 'Крепёж', shelfId: 'shelf_1', position: 1, groundPosition: null };
+  const item = { ...snapshot.items[1], id: 'bolt-1', name: 'Болт М10', boxId: box.id, quantity: 3, groundPosition: null };
+  saveWarehouseState(db, 1, { ...snapshot, boxes: [box], items: [item] });
+  saveWarehouseState(db, 2, { ...snapshot, boxes: [box], items: [] });
+
+  const saved = getWarehouseState(db, 1);
+  assert.equal(saved.items[0].boxId, box.id);
+  assert.equal(saved.items[0].quantity, 3);
+
+  const payload = 'warehouse-object:1:box:rack-box';
+  const found = getMobileItemInfo(db, 1, 'https://example.test/public/item/' + encodeURIComponent(payload));
+  assert.equal(found.objectType, 'box');
+  assert.equal(found.item.id, box.id);
+  assert.equal(found.item.contents[0].quantity, 3);
+  assert.equal(getMobileItemInfo(db, 2, payload), null);
+  assert.equal(getMobileItemInfo(db, 1, 'warehouse-object:1:box:Крепёж'), null);
 });

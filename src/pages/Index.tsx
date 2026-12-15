@@ -1,3 +1,5 @@
+import { WarehouseAreaQrCard } from '@/components/warehouse/WarehouseAreaQrCard';
+import { parseLocationQr, resolveWarehouseLocation, type LocationTarget } from '@/lib/warehouseLocationQr';
 import { BrandIcon } from '@/components/product/BrandIcon';
 import WarehouseChatPanel from './WarehouseChatPanel';
 import { WarehouseHeader } from '@/components/warehouse/WarehouseHeader';
@@ -452,7 +454,32 @@ const Index = ({ demoMode = false }: { demoMode?: boolean }) => {
     || navigator.userAgent.includes('Electron')
   );
 
-  useWarehouseSync(token);
+  const [areaTarget, setAreaTarget] = useState<LocationTarget | null>(null);
+  const warehouseLoad = useWarehouseSync(token);
+  const locationCode = headerParams.get('locationQr');
+  useEffect(() => {
+    if (!locationCode || !user || demoMode || warehouseLoad === 'loading') return;
+    const code = parseLocationQr(locationCode);
+    const state = useWarehouseStore.getState();
+    if (!code) toast.error('Ссылка QR-кода повреждена');
+    else if (code.companyId !== user.companyId) toast.error('QR-код относится к другому складу');
+    else if (warehouseLoad === 'error') toast.error('Не удалось загрузить склад');
+    else if (!resolveWarehouseLocation(code.target, state)) toast.error('Место не найдено. Возможно, план склада изменился.');
+    else if (code.target.kind === 'zone') {
+      setAreaTarget(null);
+      state.setTool('select');
+      state.selectItem(code.target.id, 'zone', true);
+    } else {
+      state.selectItem(null);
+      setAreaTarget(code.target);
+    }
+    setHeaderParams(params => {
+      params.delete('locationQr');
+      return params;
+    }, { replace: true });
+  }, [demoMode, locationCode, setHeaderParams, user, warehouseLoad]);
+  const area = areaTarget ? resolveWarehouseLocation(areaTarget, useWarehouseStore.getState()) : null;
+
   // GPS/location is intentionally disabled: the product no longer asks the browser
   // for a phone location and the "Где я" entry is hidden from the header.
   // useGeolocation();
@@ -1018,7 +1045,7 @@ const Index = ({ demoMode = false }: { demoMode?: boolean }) => {
       {warehouseViewMode === '3d' && (
         <>
           {!isEmployee && <Toolbar />}
-          {!isEmployee && <InfoPanel />}
+          <InfoPanel inline={!isEmployee} readOnly={isEmployee} />
           {!isEmployee && <HelpOverlay showOnboarding={!hasPaidPlan} />}
           {isEmployee && <EmployeeTaskRail token={token} />}
         </>
@@ -1088,6 +1115,7 @@ const Index = ({ demoMode = false }: { demoMode?: boolean }) => {
         </Dialog>
         <AddItemQrDialog />
         <QRActionModal />
+        {area && <WarehouseAreaQrCard card={area.card} onClose={() => setAreaTarget(null)} />}
         {featureAiAssessment && !isEmployee && <WarehouseAssessmentModal open={assessmentOpen} onOpenChange={setAssessmentOpen} />}
         {featureScanner && <ScanQrModal open={scanOpen} onOpenChange={setScanOpen} />}
         <PrinterConnectModal open={printerOpen} onOpenChange={setPrinterOpen} />

@@ -58,7 +58,7 @@ describe('QA report regressions', () => {
     store.addPallet(shelf.id, 0);
     const pallet = useWarehouseStore.getState().pallets.find((row) => row.shelfId === shelf.id)!;
     store.selectItem(`shelf-level:${shelf.id}:0`, 'shelfLevel', true);
-    render(<MemoryRouter><QRActionModal /></MemoryRouter>);
+    render(<MemoryRouter><InfoPanel /><QRActionModal /></MemoryRouter>);
     fireEvent.click(screen.getByText('Что внутри · 1'));
     fireEvent.click(screen.getByRole('button', { name: `Открыть карточку: ${pallet.name}` }));
     expect(useWarehouseStore.getState()).toMatchObject({
@@ -66,7 +66,7 @@ describe('QA report regressions', () => {
       selectedObjectType: 'pallet',
       itemInfoOpen: true,
     });
-    expect(screen.getByRole('heading', { name: /^Палета и QR/ })).toBeInTheDocument();
+    expect(screen.getByLabelText(/^QR-код палеты Палета /)).toBeInTheDocument();
   });
 
   it('offers the selected label template and constructor directly on the shelf card', () => {
@@ -130,7 +130,8 @@ describe('QA report regressions', () => {
     store.selectItem(`shelf-slot:${shelf.id}:0:0`, 'shelfSlot', true);
     render(<MemoryRouter><QRActionModal /></MemoryRouter>);
 
-    expect(screen.getByRole('heading', { name: /Полка 1.*Ячейка 1/ })).toBeVisible();
+    expect(screen.getByRole('heading', { name: 'Ячейка 1' })).toBeVisible();
+    expect(screen.getByText('Полка 1')).toBeVisible();
     expect(screen.getByRole('button', { name: 'Добавить товар сюда' })).toBeVisible();
     expect(screen.getByRole('button', { name: 'Печать' })).toBeVisible();
     expect(screen.getByRole('link', { name: 'Добавить шаблон' })).toHaveAttribute('href', '/constructor');
@@ -155,8 +156,8 @@ describe('QA report regressions', () => {
     useWarehouseStore.getState().selectItem('qa-item', 'item', true);
     render(<MemoryRouter><QRActionModal /></MemoryRouter>);
     expect(screen.getByRole('heading', { name: /Гайка М8/ })).toBeInTheDocument();
-    expect(screen.getByText(/Расположение:/).parentElement).toHaveTextContent('Пол: 2.0, 3.0');
-    expect(screen.getByText(/Добавлен:/)).toBeInTheDocument();
+    expect(screen.getByText('Пол: 2.0, 3.0')).toBeVisible();
+    expect(screen.getByText('Дата добавления').nextElementSibling).toHaveTextContent(/2026/);
     expect(screen.getByRole('button', { name: 'История товара' })).toBeInTheDocument();
   });
 

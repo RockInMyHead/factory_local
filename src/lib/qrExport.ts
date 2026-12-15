@@ -407,3 +407,47 @@ export async function downloadQrLabel(container: HTMLDivElement | null,title:str
     const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=`${safeQrFileName(title)}.${format}`;a.click();setTimeout(()=>URL.revokeObjectURL(url),10000);trackProduct('qr_downloaded',{format});
   }catch(e){console.error(e);toast.error('Не удалось подготовить этикетку. Попробуйте обычную печать');}
 }
+
+export async function printQrLabelsBatch(
+  labels: ReadonlyArray<{ container: HTMLDivElement; data: PrintObjectData }>,
+  token?: string | null,
+  template = resolvePrintTemplate(),
+) {
+  if (!labels.length || labels.some(({ container, data }) => !data.qrValue || !container.querySelector('svg'))) {
+    throw new Error('QR-коды коробок ещё не готовы к печати');
+  }
+  const direct = (token && (localStorage.getItem(LOCAL_PRINTER_NAME_STORAGE_KEY)?.trim() ||
+    localStorage.getItem(RAW_PRINTER_IP_STORAGE_KEY)?.trim())) ||
+    getBrowserUsbPrinterName() || getBrowserSerialPrinterName();
+  if (direct) {
+    for (const [index, { container, data }] of labels.entries()) {
+      if (!await printQrSvgDirect(container, data.name, data.qrValue, token, data, template)) {
+        throw new Error(`Отправлено ${index} из ${labels.length}. Не удалось отправить «${data.name}».`);
+      }
+    }
+    return;
+  }
+
+  const popup = window.open('', '_blank', 'width=720,height=900');
+  if (!popup) throw new Error('Разрешите всплывающие окна для печати');
+  try {
+    const { paperWidthMm: width, paperHeightMm: height } = template;
+    popup.document.write(`<!doctype html><html lang="ru"><head><meta charset="utf-8"><title>Этикетки коробок</title>
+      <style>@page{size:${width}mm ${height}mm;margin:0}body{margin:0}img{display:block;width:${width}mm;height:${height}mm;break-after:page}img:last-child{break-after:auto}</style>
+      </head><body></body></html>`);
+    popup.document.close();
+    for (const { container, data } of labels) {
+      const image = popup.document.createElement('img');
+      image.alt = data.name;
+      image.src = await renderTemplateLabelPng(container.querySelector('svg')!, data, template);
+      popup.document.body.append(image);
+      await image.decode();
+    }
+    popup.addEventListener('afterprint', () => popup.close(), { once: true });
+    popup.focus();
+    popup.print();
+  } catch (error) {
+    popup.close();
+    throw error;
+  }
+}

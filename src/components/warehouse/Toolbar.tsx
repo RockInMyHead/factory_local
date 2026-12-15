@@ -109,8 +109,10 @@ const TOOL_FEATURES: Partial<Record<(typeof allTools)[number]['id'], CompanyFeat
   item: 'items',
 };
 
-const ZONE_KINDS: FloorZoneKind[] = ['free', 'storage', 'packing', 'receiving', 'loading'];
+const ZONE_KINDS: FloorZoneKind[] = ['free', 'storage', 'packing', 'receiving', 'loading', 'freeStorage', 'universal'];
 const ZONE_DESCRIPTIONS: Record<FloorZoneKind, string> = {
+  freeStorage: 'Свободное размещение товаров',
+  universal: 'Все виды складских объектов и товаров',
   free: 'проходы',
   storage: 'палеты',
   packing: 'сборка',

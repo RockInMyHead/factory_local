@@ -25,6 +25,7 @@ export function pasteObject(clipboard: ObjectClipboard, scope: { roomId: string;
   const ids = new Map<string, string>();
   const all = [...copy.shelves, ...copy.sceneObjects, ...copy.pallets, ...copy.boxes, ...copy.items];
   const productRows = new Set<typeof all[number]>(copy.items);
+  const boxRows = new Set<typeof all[number]>(copy.boxes);
   all.forEach(r => ids.set(r.id, genId()));
   const ground: [number, number] = destination ?? [copy.anchor[0] + offset, copy.anchor[1] + offset];
   const shiftX = ground[0] - copy.anchor[0];
@@ -37,7 +38,7 @@ export function pasteObject(clipboard: ObjectClipboard, scope: { roomId: string;
       (row as WarehouseItem).createdAt = new Date().toISOString();
       if (preserveItemLinks && 'qrTag' in row) Object.assign(row, { qrTag: '' });
     }
-    else row.oneCId = '';
+    else if (!boxRows.has(row)) row.oneCId = '';
     if ('labelId' in row) row.labelId = undefined;
     if ('locationLabelId' in row) delete row.locationLabelId;
     if ('locationEditId' in row) delete row.locationEditId;
