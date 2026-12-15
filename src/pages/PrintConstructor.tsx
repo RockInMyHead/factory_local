@@ -119,6 +119,7 @@ export default function PrintConstructor({ demoMode = false }: { demoMode?: bool
   const unit = 1 / camera.camera.scale;
   const sampleQr = useRef<HTMLDivElement>(null);
   const previewCanvas = useRef<HTMLCanvasElement>(null);
+  const previewImage = useRef<SVGImageElement>(null);
   const [previewQr, setPreviewQr] = useState<Awaited<ReturnType<typeof preparePrintTemplateQr>> | null>(null);
 
   const fit = () => {
@@ -150,7 +151,10 @@ export default function PrintConstructor({ demoMode = false }: { demoMode?: bool
   const previewPixelRatio = getLabelPreviewPixelRatio(activeTemplate, camera.camera.scale * window.devicePixelRatio);
   useLayoutEffect(() => {
     const canvas = previewCanvas.current;
-    if (canvas) paintPrintTemplate(canvas, SAMPLE_VALUES, activeTemplate, previewQr, previewPixelRatio);
+    const image = previewImage.current;
+    if (!canvas || !image) return;
+    paintPrintTemplate(canvas, SAMPLE_VALUES, activeTemplate, previewQr, previewPixelRatio);
+    image.setAttribute('href', canvas.toDataURL('image/png'));
   }, [activeTemplate, previewQr, previewPixelRatio]);
 
   useEffect(() => {
@@ -447,7 +451,10 @@ export default function PrintConstructor({ demoMode = false }: { demoMode?: bool
                 </div>
               </div>
             </div>
-            <div ref={sampleQr} hidden><QRCode value={SAMPLE_VALUES.qrValue} /></div>
+            <div ref={sampleQr} hidden>
+              <QRCode value={SAMPLE_VALUES.qrValue} />
+              <canvas ref={previewCanvas} />
+            </div>
             <svg
               ref={canvasRef}
               aria-label="Полотно этикетки"
@@ -475,9 +482,17 @@ export default function PrintConstructor({ demoMode = false }: { demoMode?: bool
                 height={camera.size.height * unit}
                 fill={`url(#${gridId})`}
               />
-              <foreignObject width={activeTemplate.paperWidthMm} height={activeTemplate.paperHeightMm} pointerEvents="none">
-                <canvas ref={previewCanvas} role="img" aria-label="Предпросмотр печати этикетки" className="block h-full w-full" />
-              </foreignObject>
+              <image
+                ref={previewImage}
+                x={0}
+                y={0}
+                width={activeTemplate.paperWidthMm}
+                height={activeTemplate.paperHeightMm}
+                preserveAspectRatio="none"
+                pointerEvents="none"
+                role="img"
+                aria-label="Предпросмотр печати этикетки"
+              />
               <rect width={activeTemplate.paperWidthMm} height={activeTemplate.paperHeightMm} fill="none" stroke="#7188a4" vectorEffect="non-scaling-stroke" pointerEvents="none" />
               {activeTemplate.elements.map((element) => (
                 <rect
