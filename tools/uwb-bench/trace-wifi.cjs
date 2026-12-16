@@ -3,7 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const {setTimeout: sleep} = require('node:timers/promises');
-const {anchorLayout,positionBatch,apiStats} = require('./bench-fix.cjs');
+const {resolveSurvey,positionBatch,apiStats} = require('./bench-fix.cjs');
 const net = require('node:net');
 
 function frameFields(f,fix) {
@@ -14,6 +14,10 @@ function frameFields(f,fix) {
   else {
     const {motion}=fix.cursor;
     entry.fix={x:fix.payload.x,z:fix.payload.z,rms:fix.rms,t:Math.round(motion.at)};
+    if (fix.payload.y != null) {
+      entry.fix.y=fix.payload.y;
+      entry.fix.gdop=motion.gdop;
+    }
     if(motion.excludedAnchor != null) entry.fix.excludedAnchor=motion.excludedAnchor;
     else if(motion.trust) entry.fix.trust=Object.fromEntries(
       [21,22,23,24].map((id,i)=>[id,motion.trust[i]]));
@@ -58,24 +62,28 @@ async function trace(lock){
   const duration = Number(process.argv[2] || 180);
   if (!Number.isInteger(duration) || duration<1 || duration>3600) throw Error('Expected 1..3600 seconds');
   const {login, request, cfg} = require('./api.cjs');
-  const stand = require('./private/uwb.json');
-  const anchors = anchorLayout(stand);
+  const local = require('./private/uwb.json');
   // A second device login invalidates a running recorder's token.
   await new Promise((ok,fail)=>{
     lock.once('error',fail);
-    lock.listen('\\\\.\\pipe\\OpenFactoryUwbRecorder'+stand.companyId+'-'+stand.tagId,ok);
+    lock.listen('\\\\.\\pipe\\OpenFactoryUwbRecorder'+local.companyId+'-'+local.tagId,ok);
   });
   const {token,user} = await login('uwb-usb',cfg.device);
-  if (user.companyId!==stand.companyId) throw Error('Unexpected warehouse');
+  if (user.companyId!==local.companyId) throw Error('Unexpected warehouse');
+  const {stand,anchors,planKey}=await resolveSurvey(local,process.env.UWB_PLAN_KEY,
+    ()=>request('warehouse/state',token));
+  if (planKey) console.log('XYZ plan',planKey,'loaded. Restart after any change to the survey.');
   const start = Date.now(), base = path.join(__dirname,'measurements','trace-'+start);
   const log = base+'.ndjson';
   fs.mkdirSync(path.dirname(log),{recursive:true});
   fs.writeFileSync(log,'',{flag:'wx'});
   console.log('Trace', log);
-  let after=0, run='', cursor, stopped=false, rows=0, fixes=0;
+  let after=0, run='', cursor, stopped=false, rows=0, fixes=0, first=true;
   process.on('SIGINT',()=>{stopped=true;});
   while(!stopped && Date.now()-start < 1000*duration && !fs.existsSync(base+'.stop')){
     const r={ts:Date.now()};
+    if (stand.mode==='xyz' && first) r.survey={mode:'xyz',planKey,anchors};
+    first=false;
     await Promise.all([
       request('uwb/ranges',token).then(o=>{
         const result=apiTrace(o,stand,anchors,cursor);

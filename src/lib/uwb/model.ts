@@ -1,6 +1,11 @@
 import type { Warehouse2DPlan, WarehouseSnapshot } from '@/store/warehouseStore';
 import { solveRanges } from './rangeFit.ts';
 import { updateMotion } from '../../../tools/uwb-room/web/motion.mjs';
+import { updateSpatial, spatialLayoutIssue } from '../../../shared/uwbSpatial.mjs';
+
+export type TrackingMode = 'xz' | 'xyz';
+// Internally x,y are the plan's bottom-left coordinates, z is elevation.
+// World coordinates and transport always use Y for elevation.
 export type Anchor = {
     id: number;
     x: number;
@@ -41,6 +46,8 @@ export type Position = {
     excludedAnchor?: number;
     geometryAdjusted?: boolean;
     maxResidual?: number;
+    height?: number;
+    gdop?: number;
 };
 export type TrackPoint = Position & {
     at: number;
@@ -48,6 +55,7 @@ export type TrackPoint = Position & {
 };
 export type PlanState = Partial<WarehouseSnapshot>;
 export type Layout = {
+    mode?: TrackingMode;
     anchors: Anchor[];
     tagHeight: number;
     signalSeconds: number;
@@ -87,11 +95,23 @@ export function freshRanges(sample: Sample | null, now: number, maxAgeMs = 3000)
     const transportAge = sample.frame.received_at === undefined ? 0 : Math.max(0, sample.receivedAt - sample.frame.received_at * 1000);
     return sample.frame.ranges.filter(r => r.age_ms + transportAge + Math.max(0, now - sample.receivedAt) < maxAgeMs);
 }
-function benchCircles(anchors: Anchor[], ranges: Range[], tagZ: number) {
-    if (anchors.length !== 4 || ranges.length !== 4 || !Number.isFinite(tagZ)) return null;
+export function asSpatialAnchor(a:Anchor) {
+    return {id:a.id,x:a.x,y:a.z,z:a.y};
+}
+export function geometryWarning(layout:Layout):string|null {
+    return layout.mode==='xyz' ? spatialLayoutIssue(layout.anchors.map(asSpatialAnchor)) : null;
+}
+
+function benchRows(anchors: Anchor[], ranges: Range[], tagZ: number, mode:TrackingMode) {
+    if (mode==='xyz' ? ranges.length<4 : anchors.length!==4 || ranges.length!==4 || !Number.isFinite(tagZ)) return null;
     const ages = ranges.map(r => r.age_ms);
     if (ages.some(ms => !Number.isFinite(ms) || ms < 0 || ms >= 1500) ||
         Math.max(...ages) - Math.min(...ages) > 155) return null;
+    if (mode==='xyz') {
+        const map=new Map(anchors.map(a=>[a.id,a]));
+        if (map.size!==anchors.length || ranges.some(r=>!map.has(r.anchor_id))) return null;
+        return ranges.map(r=>({...asSpatialAnchor(map.get(r.anchor_id)!), seq:r.seq, m:r.m,raw_m:r.raw_m}));
+    }
     const circles = [];
     for (const a of anchors) {
         const v = ranges.find(r => r.anchor_id === a.id);
@@ -119,19 +139,30 @@ function measurementTime(frame:Frame, receivedAt:number, ranges = frame.ranges) 
 // gives no new point. The UI can display the previous fix with an age label.
 export type GeometryHistory = {window?:unknown};
 export function stepBench(anchors:Anchor[], tagZ:number, sample:Sample, prior:BenchTrack | null,
-    geometry?:GeometryHistory):BenchTrack | null {
+    geometry?:GeometryHistory, mode:TrackingMode='xz'):BenchTrack | null {
     const { frame, receivedAt } = sample;
     const stream = frame.tag_id + '/' + (frame.boot ?? 'snapshot');
     const ranges = freshRanges(sample, receivedAt, 1500).sort((a,b)=>a.anchor_id-b.anchor_id);
-    const circles = benchCircles(anchors, ranges, tagZ);
-    if (!circles) return null;
+    const rows = benchRows(anchors, ranges, tagZ,mode);
+    if (!rows) return null;
     const at = measurementTime(frame,receivedAt,ranges);
     const seqs = frame.boot ? ranges.map(r=>r.seq) : null;
-    if (seqs && (new Set(seqs).size!==4 || seqs.some(s=>!Number.isInteger(s) || s<1 || s>0xffffffff))) return null;
+    if (seqs && (new Set(seqs).size!==ranges.length || seqs.some(s=>!Number.isInteger(s) || s<1 || s>0xffffffff))) return null;
     const same = prior?.filter.stream === stream;
+    if (mode==='xyz') {
+        // For a changed subset of visible anchors the stream time must still advance.
+        if (same && at<=prior.point.at) return null;
+        const filter=updateSpatial(rows,at,stream,prior?.filter);
+        if (!filter) return null;
+        const breakBefore=!same || prior.filter.layout!==filter.layout || at-prior.point.at>=1500;
+        return {key:frameKey(frame),seqs,filter,point:{
+            at,x:filter.x,y:filter.z,height:filter.y,gdop:filter.gdop,breakBefore,
+            anchors:rows.length,rms:filter.rms,maxResidual:filter.maxResidual,approximate:filter.approximate
+        }};
+    }
     if (same && (at <= prior.point.at || (seqs && prior.seqs &&
         seqs.some((s,i)=>((s-prior.seqs[i])|0)<=0)))) return null;
-    const filter = updateMotion(circles,at,stream,prior?.filter,solveRanges,geometry);
+    const filter = updateMotion(rows,at,stream,prior?.filter,solveRanges,geometry);
     if (!filter) return null;
     const {x,y,rms} = filter;
     const breakBefore = !same || prior.filter.layout !== filter.layout || at-prior.point.at>=1500;
@@ -148,12 +179,13 @@ export function stepBench(anchors:Anchor[], tagZ:number, sample:Sample, prior:Be
 // filter on each complete sweep since the last GET. Every candidate uses its
 // own bridge timestamp and the same client arrival time for expiry checks.
 export function stepBenchBatch(anchors:Anchor[], tagZ:number, sample:Sample, prior:BenchTrack | null,
-    geometry:GeometryHistory={}) {
+    geometry:GeometryHistory={}, mode:TrackingMode='xz') {
     const {frame,receivedAt,recent} = sample;
     const accepted: {track:BenchTrack; ranges:Range[]}[] = [];
     if (!frame.wifi_connected || frame.connected === false) return accepted;
+    const complete=(f:Frame)=>mode==='xyz'?f.ranges.length>=4:f.ranges.length===4;
     if (!frame.boot || !Array.isArray(recent) || !recent.length) {
-        const track=stepBench(anchors,tagZ,sample,prior,geometry);
+        const track=stepBench(anchors,tagZ,sample,prior,geometry,mode);
         if (track) accepted.push({track,ranges:freshRanges(sample,receivedAt,1500)});
         return accepted;
     }
@@ -161,18 +193,18 @@ export function stepBenchBatch(anchors:Anchor[], tagZ:number, sample:Sample, pri
     for (const raw of recent.slice(-10)) {
         let f:Frame;
         try { f=parseFrame(raw); } catch { continue; }
-        if (f.boot!==frame.boot || f.tag_id!==frame.tag_id || f.ranges.length!==4 ||
+        if (f.boot!==frame.boot || f.tag_id!==frame.tag_id || !complete(f) ||
             f.received_at===undefined || (frame.received_at!==undefined && f.received_at>frame.received_at)) continue;
         candidates.push(f);
     }
     // A cached head can contain an updated network delay for the same
     // four sequences. Prefer the receiver's original valid timing, like the recorder.
     const headKey=frameKey(frame);
-    if (frame.ranges.length===4 && !candidates.some(f=>frameKey(f)===headKey &&
-        benchCircles(anchors,freshRanges({frame:f,receivedAt},receivedAt,1500),tagZ))) candidates.push(frame);
+    if (complete(frame) && !candidates.some(f=>frameKey(f)===headKey &&
+        benchRows(anchors,freshRanges({frame:f,receivedAt},receivedAt,1500),tagZ,mode))) candidates.push(frame);
     candidates.sort((a,b)=>measurementTime(a,receivedAt)-measurementTime(b,receivedAt));
     for (const f of candidates) {
-        const track=stepBench(anchors,tagZ,{frame:f,receivedAt},prior,geometry);
+        const track=stepBench(anchors,tagZ,{frame:f,receivedAt},prior,geometry,mode);
         if (!track) continue;
         accepted.push({track,ranges:f.ranges});
         prior=track;
@@ -189,7 +221,7 @@ export function visibleBench(track:BenchTrack | null, sample:Sample | null, now:
 
 export function locate(anchors: Anchor[], ranges: Range[], tagZ: number, benchSweep = false): Position | null {
     if (benchSweep) {
-        const circles = benchCircles(anchors,ranges,tagZ);
+        const circles = benchRows(anchors,ranges,tagZ,'xz');
         const fit = circles && solveRanges(circles);
         return fit ? {x:fit.x, y:fit.y, rms:fit.rms, anchors:4, approximate:fit.rms > .2} : null;
     }
@@ -258,6 +290,7 @@ export function locate(anchors: Anchor[], ranges: Range[], tagZ: number, benchSw
 }
 export function readLayout(raw: unknown): Layout {
     const v = raw as Layout;
+    if (v?.mode!==undefined && v.mode!=='xyz' && v.mode!=='xz') throw Error('Неизвестный режим позиционирования');
     if (!v || !Array.isArray(v.anchors) || v.anchors.length > 45 || !Number.isFinite(v.tagHeight) || v.tagHeight < 0 || v.tagHeight > 100 || !Number.isFinite(v.signalSeconds) || v.signalSeconds < 3 || v.signalSeconds > 3600 || !Number.isFinite(v.stillSeconds) || v.stillSeconds < 10 || v.stillSeconds > 86400)
         throw Error('Неверный формат расстановки');
     const seen = new Set<number>();
@@ -267,7 +300,7 @@ export function readLayout(raw: unknown): Layout {
         seen.add(a.id);
         return { id: a.id, x: a.x, y: a.y, z: a.z };
     });
-    return { anchors, tagHeight: v.tagHeight, signalSeconds: v.signalSeconds, stillSeconds: v.stillSeconds };
+    return { ...(v.mode==='xyz' ? {mode:'xyz' as const} : {}), anchors, tagHeight: v.tagHeight, signalSeconds: v.signalSeconds, stillSeconds: v.stillSeconds };
 }
 export function planChoices(state: PlanState) { return Object.entries(state.warehouse2DPlans ?? {}).filter(([, p]) => p && Array.isArray(p.elements)).map(([key, plan]) => ({ key, plan })); }
 export function initialPlanKey(state: PlanState) { return planChoices(state).find(p => p.plan.roomId === state.activeRoomId && p.plan.floorIndex === (state.activeFloorIndex ?? 0))?.key ?? ''; }
@@ -287,7 +320,7 @@ export function surveyedLayout(plan: Warehouse2DPlan, bounds = planBounds(plan))
         !Array.isArray(survey.anchors) || survey.anchors.length < 3) return null;
     try {
         return readLayout({
-            ...emptyLayout(), tagHeight: survey.tagHeight,
+            ...emptyLayout(), mode:survey.mode, tagHeight: survey.tagHeight,
             anchors: survey.anchors.map(a => ({
                 id: a.id, ...fromDrawing(a.x, a.z, bounds), z: a.height
             }))
@@ -302,6 +335,32 @@ export function frameKey(frame: Frame) {
 }
 export function toDrawing(x: number, y: number, b: ReturnType<typeof planBounds>) { return { x: b.minX + x, z: b.maxZ - y }; }
 export function fromDrawing(x: number, z: number, b: ReturnType<typeof planBounds>) { return { x: x - b.minX, y: b.maxZ - z }; }
+export function worldAnchors(layout: Layout,bounds:ReturnType<typeof planBounds>) {
+    return layout.anchors.map(a=>({id:a.id,...toDrawing(a.x,a.y,bounds),y:a.z}));
+}
+
+export function spatialSurvey(plan:Warehouse2DPlan, layout:Layout, tagId:number): Warehouse2DPlan['uwbSurvey'] {
+    if (layout.mode!=='xyz' || !Number.isInteger(tagId) || tagId<0 || tagId>255)
+        throw Error('Укажите ID метки от 0 до 255.');
+    const issue=geometryWarning(layout);
+    if (issue) throw Error(issue);
+    return {
+        version:1,mode:'xyz',tagId,tagHeight:0,centerX:plan.uwbSurvey?.centerX??0,centerZ:plan.uwbSurvey?.centerZ??0,
+        anchors:worldAnchors(layout,planBounds(plan)).map(({id,x,y,z})=>({id,x,z,height:y}))
+    };
+}
+
+// XYZ files use warehouse metres, independent of the SVG's lower-left frame.
+export function readWorldLayout(raw:Layout,bounds:ReturnType<typeof planBounds>):Layout {
+    if (raw?.mode!=='xyz' || !Array.isArray(raw.anchors)) throw Error('Нужны координаты XYZ.');
+    const anchors=raw.anchors.map(a=>{
+        if (!a || ![a.x,a.y,a.z].every(Number.isFinite) || a.x<bounds.minX || a.x>bounds.maxX ||
+            a.z<bounds.minZ || a.z>bounds.maxZ) throw Error('Проверьте координаты XYZ и границы плана.');
+        return {id:a.id,...fromDrawing(a.x,a.z,bounds),z:a.y};
+    });
+    return readLayout({...emptyLayout(),...raw,anchors});
+}
+
 export function heatmap(points: TrackPoint[]) {
     const cells = new Map<string, {
         x: number;

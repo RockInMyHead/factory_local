@@ -2,10 +2,26 @@
 // The same weighted range estimator is used by the desktop map.
 require('../uwb-room/web/geometry.js');
 const {updateMotion} = require('../uwb-room/web/motion.mjs');
+const {spatialLayoutIssue,updateSpatial} = require('../../shared/uwbSpatial.mjs');
 const ids = [21, 22, 23, 24];
 const round = x => Math.round(x * 1000) / 1000;
 
-function anchorLayout({sides, oppositeSides}) {
+function anchorLayout({mode='xz', anchors, sides, oppositeSides}) {
+  if (mode === 'xyz') {
+    if (sides != null || oppositeSides != null)
+      throw Error('XYZ requires surveyed coordinates only. Remove sides and oppositeSides.');
+    if (!Array.isArray(anchors) || anchors.length !== ids.length ||
+        !ids.every(id=>anchors.some(a=>a?.id===id)))
+      throw Error('XYZ survey requires one anchor each for IDs 21–24');
+    for (const {x,y,z} of anchors) {
+      if (![x,y,z].every(Number.isFinite) || Math.abs(x)>10000 || Math.abs(z)>10000 || y<0 || y>100)
+        throw Error('Invalid XYZ coordinates. Supply X/Z in metres and height Y between 0 and 100 m.');
+    }
+    const issue=spatialLayoutIssue(anchors);
+    if (issue) throw Error(issue);
+    return Object.fromEntries(anchors.map(({id,x,y,z})=>[id,{x,y,z}]));
+  }
+  if (mode !== 'xz' || anchors != null) throw Error('Use mode "xyz" for a coordinate survey');
   if (typeof oppositeSides !== 'boolean') throw Error('Anchor orientation required');
   if (sides['23-24'] != null && sides['21-23'] != null)
     throw Error('Ambiguous survey origin. Supply five sides and check the sixth independently.');
@@ -41,6 +57,32 @@ function anchorLayout({sides, oppositeSides}) {
   }));
 }
 
+// A recording has a single reference frame. Only an explicit key selects
+// a warehouse survey. A typo or an incompatible plan must stop the run.
+async function resolveSurvey(local, key, readWarehouse) {
+  if (key === undefined) return {stand:local,anchors:anchorLayout(local)};
+  if (typeof key !== 'string' || !key || key.trim() !== key)
+    throw Error('Expected UWB_PLAN_KEY in roomId:floorIndex format');
+  const state = await readWarehouse();
+  const plans = state?.warehouse2DPlans;
+  const plan = plans && Object.hasOwn(plans,key) ? plans[key] : null;
+  const room = Array.isArray(state?.rooms) && state.rooms.find(r=>r?.id===plan?.roomId);
+  if (!plan || !room || !Number.isInteger(room.floors) || !Number.isInteger(plan.floorIndex) ||
+      plan.floorIndex < 0 || plan.floorIndex >= room.floors ||
+      key !== plan.roomId + ':' + plan.floorIndex)
+    throw Error('UWB_PLAN_KEY does not match a warehouse room and floor');
+  const survey=plan.uwbSurvey;
+  if (survey?.version!==1 || survey.mode!=='xyz' || !Array.isArray(survey.anchors) ||
+      !Number.isInteger(survey.tagId) || survey.tagId!==local.tagId ||
+      !Number.isFinite(survey.centerX) || !Number.isFinite(survey.centerZ))
+    throw Error('Selected warehouse plan requires an XYZ survey for this tag');
+  const stand={
+    tagId:local.tagId,companyId:local.companyId,mode:'xyz',
+    anchors:survey.anchors.map(a=>a && {id:a.id,x:a.x,y:a.height,z:a.z})
+  };
+  return {stand,anchors:anchorLayout(stand),planKey:key};
+}
+
 function readSweep(snapshot, stand, now) {
   const {state,frame}=snapshot || {};
   const skip=reason=>({skip:reason});
@@ -57,32 +99,42 @@ function readSweep(snapshot, stand, now) {
   const ages=rows.map(r=>r.age_ms+offset);
   if(Math.max(...ages)>=1500) return skip('stale');
   if(Math.max(...ages)-Math.min(...ages)>155) return skip('skew');
-  return {frame,rows,ages,measured:now-Math.max(...ages)};
+  return {frame,rows,ages,measured:now-Math.max(...ages),spatial:stand.mode==='xyz'};
 }
 
-function estimate({frame,rows,ages,measured}, anchors, previous) {
+function estimate({frame,rows,ages,measured,spatial}, anchors, previous) {
   // All four measurements must advance. A cached reply cannot generate a
   // second position. Accept unsigned rollover and a genuine new tag boot.
-  const same=previous?.boot===frame.boot;
+  const same=previous?.boot===frame.boot && !!previous.spatial===spatial;
   if(same && (rows.some((r,i)=>((r.seq-previous.seqs[i])|0)<=0) ||
       measured<=(previous.measured??previous.motion?.at))) return {skip:'repeat'};
   const motion=same ? previous.motion : undefined;
   // Copy the window holder. Scoring a new frame never mutates a prior cursor.
   const geometry=same ? {...previous.geometry} : {};
-  const cursor={boot:frame.boot,seqs:rows.map(r=>r.seq),measured,motion,geometry};
-  const fix=updateMotion(rows.map(r=>{
+  const cursor={boot:frame.boot,seqs:rows.map(r=>r.seq),measured,motion,geometry,spatial};
+  const links=rows.map(r=>{
     const a=anchors[r.anchor_id];
-    return {id:r.anchor_id,seq:r.seq,x:a.x,y:a.z,r:r.m,m:r.m,raw_m:r.raw_m,
+    const coords=spatial ? {x:a.x,y:a.y,z:a.z} : {x:a.x,y:a.z,r:r.m};
+    return {id:r.anchor_id,seq:r.seq,...coords,m:r.m,raw_m:r.raw_m,
       rx:Number.isFinite(r.rx) && r.rx>=-200 && r.rx<0 ? r.rx : undefined,
       fp:Number.isFinite(r.fp) && r.fp>=-200 && r.fp<0 ? r.fp : undefined,
       q:Number.isFinite(r.q) && r.q>0 && r.q<=10000 ? r.q : undefined};
-  }),measured,frame.tag_id+'/'+frame.boot,motion,globalThis.Geo.solveRanges,geometry);
+  });
+  const stream=frame.tag_id+'/'+frame.boot;
+  const fix=spatial
+    ? updateSpatial(links,measured,stream,motion)
+    : updateMotion(links,measured,stream,motion,globalThis.Geo.solveRanges,geometry);
   // An inconsistent sweep is still valuable in a trace. Consume it once
   // without changing the last accepted position or radio filter.
-  if(!fix || !Number.isFinite(fix.rms) || fix.rms>0.5) return {skip:'inconsistent',cursor};
+  if(!fix || !Number.isFinite(fix.rms) || fix.rms>0.5 ||
+      (spatial && ![fix.x,fix.y,fix.z].every(Number.isFinite))) return {skip:'inconsistent',cursor};
   cursor.motion=fix;
+  // The planar solver's second coordinate is drawing Z. The spatial solver
+  // already returns coordinates in warehouse axes, with Y above the floor.
+  const coords=spatial ? {x:round(fix.x),y:round(fix.y),z:round(fix.z)} :
+    {x:round(fix.x),z:round(fix.y)};
   return {
-    payload:{trackerId:'board-'+frame.tag_id,x:round(fix.x),z:round(fix.y),
+    payload:{trackerId:'board-'+frame.tag_id,...coords,
       source:fix.approximate ? 'tracker-approx' : 'tracker'},
     cursor,ages,metres:rows.map(r=>r.m),rms:round(fix.rms)
   };
@@ -128,4 +180,4 @@ function apiStats(stats) {
   return Object.fromEntries([...apiCounters,'rttMs','maxFullGapMs']
     .filter(k=>Number.isFinite(stats[k]) || stats[k]===null).map(k=>[k,stats[k]]));
 }
-module.exports={anchorLayout,position,positionBatch,apiStats,apiCounters};
+module.exports={anchorLayout,resolveSurvey,position,positionBatch,apiStats,apiCounters};

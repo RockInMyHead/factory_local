@@ -2,24 +2,14 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { isDeepStrictEqual: same } = require('node:util');
-const { addr, priv } = require('./lab.cjs');
-const { login, cfg, request } = require('./api.cjs');
 const { anchorLayout } = require('./bench-fix.cjs');
-const stand = require('./private/uwb.json');
 
-const roomId = 'uwb_bench_' + stand.tagId;
-const name = 'Стенд UWB · зона измерений';
-const key = roomId + ':0';
-// An extent for the survey drawing, not dimensions of the warehouse walls.
-const positions = anchorLayout(stand);
-const floorPlan = surveyBounds(positions);
-const room = { id: roomId, name, floors: 1, floorPlan };
 const fields = ['shelves', 'pallets', 'boxes', 'items', 'floorZones', 'sceneObjects'];
 
-function surveyBounds(anchors) {
+function surveyBounds(anchors,stand) {
   // Retain the old drawing on its original plan. A survey along 22–24
   // has a different origin and dimensions. Allow margin around all anchors.
-  if (stand.sides['21-23'] != null) return {width:3.368,depth:6.211,centerX:.934,centerZ:2.3555};
+  if (stand.sides?.['21-23'] != null) return {width:3.368,depth:6.211,centerX:.934,centerZ:2.3555};
   const bounds = (key, minimum) => {
     const values=Object.values(anchors).map(p=>p[key]);
     const lo=Math.min(...values), hi=Math.max(...values);
@@ -29,28 +19,43 @@ function surveyBounds(anchors) {
   return {width,depth,centerX,centerZ};
 }
 
-function createPlan() {
+// Build the drawing without loading credentials or connecting to the API.
+function planForStand(stand) {
+  const spatial = stand.mode === 'xyz';
+  const positions = anchorLayout(stand);
+  const roomId = (spatial ? 'uwb_bench_xyz_' : 'uwb_bench_') + stand.tagId;
+  const name = 'Стенд UWB · зона измерений' + (spatial ? ' XYZ' : '');
+  const floorPlan = surveyBounds(positions,stand);
+  const room = { id: roomId, name, floors: 1, floorPlan };
   const { width, depth, centerX, centerZ } = floorPlan;
+  if (width > 160 || depth > 160) throw Error('Survey exceeds the warehouse floor size limit');
   const anchors = [21, 22, 23, 24].map(id => {
-    const { x, z } = positions[id];
+    const { x, y, z } = positions[id];
     if (!Number.isFinite(x) || !Number.isFinite(z) ||
         Math.abs(x - centerX) > width / 2 || Math.abs(z - centerZ) > depth / 2)
       throw Error('Anchor outside the surveyed area');
-    return { id, x: x === 0 ? 0 : x, z: z === 0 ? 0 : z, height: 0 };
+    return { id, x: x === 0 ? 0 : x, z: z === 0 ? 0 : z, height: spatial ? y : 0 };
   });
-  return {
+  const plan = {
     roomId, floorIndex: 0, width, depth, updatedAt: new Date().toISOString(),
     elements: [{ id: 'uwb_survey_frame', kind: 'zone', zoneKind: 'free',
       label: 'Зона измерений', x: centerX, z: centerZ, width, depth, rotation: 0 }],
-    uwbSurvey: { version: 1, tagId: stand.tagId, centerX, centerZ, tagHeight: 0, anchors },
+    uwbSurvey: { version: 1, ...(spatial ? {mode:'xyz'} : {}),
+      tagId: stand.tagId, centerX, centerZ, tagHeight: 0, anchors },
   };
+  return {room,plan};
 }
 
 async function install() {
+  const { addr, priv } = require('./lab.cjs');
+  const { login, cfg, request } = require('./api.cjs');
+  const stand = require('./private/uwb.json');
   if (addr !== 'http://127.0.0.1:3101' || !Number.isSafeInteger(stand.companyId) ||
       stand.companyId <= 0 || !Number.isInteger(stand.tagId) || stand.tagId < 0 || stand.tagId > 255)
     throw Error('Unexpected stand');
-  const plan = createPlan();
+  const {room,plan} = planForStand(stand);
+  const {id:roomId,name,floorPlan} = room;
+  const key = roomId + ':0';
   const { user, token } = await login('uwb', cfg.ui);
   if (user.login !== 'uwb' || user.companyId !== stand.companyId || user.companyName !== 'Стенд UWB' ||
       !(user.role === 'director' || user.permissions?.includes('edit_warehouse')))
@@ -104,6 +109,7 @@ async function install() {
   console.log(JSON.stringify({ result: 'installed', key, name, floorPlan, survey: plan.uwbSurvey }));
 }
 
+module.exports = {planForStand};
 if (require.main === module) install().catch(error => {
   console.error(error.message.slice(0, 170));
   process.exitCode = 1;

@@ -1,4 +1,6 @@
 import { localUwbFrame, pollLocalUwb } from './localUwb.js';
+import { ensureTrackingHeight, installTrackingPoints } from './trackingPoints.js';
+import { installUwbSurvey } from './uwbSurvey.js';
 import { installOnecPairing } from './onecPairing.js';
 import { installMcp } from "./mcpRoutes.js";
 import { attachProductDatabase } from './productDatabase.js';
@@ -224,6 +226,7 @@ if (!SKIP_DB_BOOTSTRAP) db.exec(`
     user_id INTEGER REFERENCES users(id),
     tracker_id TEXT NOT NULL DEFAULT '',
     x REAL NOT NULL,
+    y REAL,
     z REAL NOT NULL,
     speed REAL NOT NULL DEFAULT 0,
     accuracy REAL NOT NULL DEFAULT 1,
@@ -251,6 +254,7 @@ if (!SKIP_DB_BOOTSTRAP) db.exec(`
 
   CREATE INDEX IF NOT EXISTS idx_company_documents_company_created ON company_documents(company_id, created_at DESC);
 `);
+if (!SKIP_DB_BOOTSTRAP) ensureTrackingHeight(db);
 if (!SKIP_DB_BOOTSTRAP) initProductionSchema(db);
 
 function ensureProductionReady() {
@@ -4359,6 +4363,8 @@ app.get('/api/warehouse/state', authMiddleware, requirePermission('view_warehous
   }
 });
 
+installUwbSurvey(app, { db, authMiddleware, requirePermission });
+
 app.put('/api/warehouse/state', authMiddleware, requirePermission('edit_warehouse'), (req, res) => {
   let beforeState = null;
   try {
@@ -4422,24 +4428,6 @@ app.put('/api/warehouse/state', authMiddleware, requirePermission('edit_warehous
     res.status(e?.code==='PRODUCTION_STOCK_CONFLICT'?409:500).json({ error: e?.code==='PRODUCTION_STOCK_CONFLICT'?e.message:'Ошибка сохранения склада',code:e?.code });
   }
 });
-
-function serializeTrackingPoint(row) {
-  return {
-    id: row.id,
-    companyId: row.company_id,
-    userId: row.user_id ?? null,
-    trackerId: row.tracker_id || '',
-    userLogin: row.user_login || '',
-    userName: row.user_name || row.user_login || row.tracker_id || 'Сотрудник',
-    userPhotoUrl: row.user_photo_url || '',
-    x: Number(row.x) || 0,
-    z: Number(row.z) || 0,
-    speed: Number(row.speed) || 0,
-    accuracy: Number(row.accuracy) || 0,
-    source: row.source || 'tracker',
-    createdAt: row.created_at,
-  };
-}
 
 function trackingWindowHours(windowValue) {
   const value = String(windowValue || '1').trim();
@@ -4621,40 +4609,7 @@ if (process.env.SCLAD_BUILTIN_UWB === '1' && process.env.HOST === '127.0.0.1') {
   app.get('/api/uwb/frame', authMiddleware, requirePermission('view_warehouse'), localUwbFrame);
 }
 
-app.post('/api/tracking/positions', authMiddleware, requirePermission('view_warehouse'), (req, res) => {
-  const x = Number(req.body?.x);
-  const z = Number(req.body?.z);
-  if (!Number.isFinite(x) || !Number.isFinite(z)) return res.status(400).json({ error: 'Нужны координаты x и z' });
-  const trackerId = String(req.body?.trackerId || '').trim().slice(0, 80);
-  const userId = req.body?.userId === null || req.body?.userId === undefined || req.body?.userId === ''
-    ? (trackerId ? null : req.user.sub)
-    : Number(req.body.userId);
-  if (userId && userId !== req.user.sub && req.user.role !== 'admin' && !req.user.permissions?.includes('manage_employees') && !req.user.permissions?.includes('manage_users')) {
-    return res.status(403).json({ error: 'Нет доступа к трекингу другого сотрудника' });
-  }
-  const user = userId ? db.prepare('SELECT id, company_id FROM users WHERE id = ?').get(userId) : null;
-  if (userId && (!user || Number(user.company_id) !== Number(req.user.companyId))) return res.status(404).json({ error: 'Сотрудник не найден в этом складе' });
-  const result = db.prepare(`
-    INSERT INTO employee_tracking_points (company_id, user_id, tracker_id, x, z, speed, accuracy, source)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-  `).run(
-    req.user.companyId,
-    userId,
-    trackerId || `user:${userId || req.user.sub}`,
-    x,
-    z,
-    Math.max(0, Number(req.body?.speed) || 0),
-    Math.max(0, Number(req.body?.accuracy) || 1),
-    String(req.body?.source || 'tracker').slice(0, 40),
-  );
-  const row = db.prepare(`
-    SELECT tp.*, u.login AS user_login, u.full_name AS user_name, u.photo_url AS user_photo_url
-    FROM employee_tracking_points tp
-    LEFT JOIN users u ON u.id = tp.user_id
-    WHERE tp.id = ?
-  `).get(result.lastInsertRowid);
-  res.status(201).json({ point: serializeTrackingPoint(row) });
-});
+installTrackingPoints(app, { db, authMiddleware, requirePermission, trackingWindowHours });
 
 app.post('/api/tracking/generate-demo', authMiddleware, requirePermission('view_warehouse'), (req, res) => {
   const companyId = req.user.companyId;
@@ -4723,44 +4678,6 @@ app.post('/api/tracking/generate-demo', authMiddleware, requirePermission('view_
   tx();
   const total = db.prepare("SELECT COUNT(*) AS count FROM employee_tracking_points WHERE company_id = ? AND source = 'demo-generator'").get(companyId)?.count || 0;
   res.json({ ok: true, employees: employeeCount, shifts, points: Number(total) || 0, waypoints: waypoints.length });
-});
-
-app.get('/api/tracking/current', authMiddleware, requirePermission('view_warehouse'), (req, res) => {
-  const rows = db.prepare(`
-    SELECT tp.*, u.login AS user_login, u.full_name AS user_name, u.photo_url AS user_photo_url
-    FROM employee_tracking_points tp
-    LEFT JOIN users u ON u.id = tp.user_id
-    INNER JOIN (
-      SELECT COALESCE(CAST(user_id AS TEXT), tracker_id) AS track_key, MAX(id) AS max_id
-      FROM employee_tracking_points
-      WHERE company_id = ?
-        AND source <> 'demo-generator'
-      GROUP BY COALESCE(CAST(user_id AS TEXT), tracker_id)
-    ) latest ON latest.max_id = tp.id
-    ORDER BY tp.created_at DESC
-  `).all(req.user.companyId);
-  res.json({ employees: rows.map(serializeTrackingPoint) });
-});
-
-app.get('/api/tracking/history', authMiddleware, requirePermission('view_warehouse'), (req, res) => {
-  const userId = Number(req.query.userId || 0);
-  const hours = trackingWindowHours(req.query.window);
-  const params = [req.user.companyId, `-${hours} hours`];
-  const clauses = ['tp.company_id = ?', "tp.source <> 'demo-generator'", "tp.created_at >= datetime('now', ?)"];
-  if (userId) {
-    clauses.push('tp.user_id = ?');
-    params.push(userId);
-  }
-  params.push(Math.max(20, Math.min(5000, Number(req.query.limit) || 1200)));
-  const rows = db.prepare(`
-    SELECT tp.*, u.login AS user_login, u.full_name AS user_name, u.photo_url AS user_photo_url
-    FROM employee_tracking_points tp
-    LEFT JOIN users u ON u.id = tp.user_id
-    WHERE ${clauses.join(' AND ')}
-    ORDER BY tp.created_at ASC, tp.id ASC
-    LIMIT ?
-  `).all(...params);
-  res.json({ points: rows.map(serializeTrackingPoint) });
 });
 
 app.get('/api/tracking/heatmap', authMiddleware, requirePermission('view_warehouse'), (req, res) => {

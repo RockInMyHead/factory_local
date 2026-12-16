@@ -333,6 +333,7 @@ export interface Warehouse2DPlan {
   updatedAt: string;
   uwbSurvey?: {
     version: 1;
+    mode?: 'xz' | 'xyz';
     tagId: number;
     centerX: number;
     centerZ: number;
@@ -346,6 +347,7 @@ function normalizeUwbSurvey(raw: Warehouse2DPlan['uwbSurvey']): Warehouse2DPlan[
   const coordinate = (n: number) => Number.isFinite(n) && Math.abs(n) <= 10000;
   const height = (n: number) => Number.isFinite(n) && n >= 0 && n <= 100;
   if (!raw || raw.version !== 1 || !Number.isInteger(raw.tagId) || raw.tagId < 0 || raw.tagId > 255 ||
+      (raw.mode !== undefined && raw.mode !== 'xz' && raw.mode !== 'xyz') ||
       !coordinate(raw.centerX) || !coordinate(raw.centerZ) || !height(raw.tagHeight) ||
       !Array.isArray(raw.anchors) || raw.anchors.length > 45) return;
   const ids = new Set<number>();
@@ -356,7 +358,7 @@ function normalizeUwbSurvey(raw: Warehouse2DPlan['uwbSurvey']): Warehouse2DPlan[
     ids.add(a.id);
     anchors.push({ id: a.id, x: a.x, z: a.z, height: a.height });
   }
-  return { version: 1, tagId: raw.tagId, centerX: raw.centerX, centerZ: raw.centerZ, tagHeight: raw.tagHeight, anchors };
+  return { version: 1, ...(raw.mode ? {mode:raw.mode} : {}), tagId: raw.tagId, centerX: raw.centerX, centerZ: raw.centerZ, tagHeight: raw.tagHeight, anchors };
 }
 
 function surveyForPlanEdit(plans: Record<string, Warehouse2DPlan>, plan: Warehouse2DPlan, roomId: string, floorIndex: number) {

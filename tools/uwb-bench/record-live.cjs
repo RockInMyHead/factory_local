@@ -5,22 +5,16 @@ const net=require('node:net');
 const {setTimeout:sleep}=require('node:timers/promises');
 const {request,login,cfg}=require('./api.cjs');
 const {addr}=require('./lab.cjs');
-const {anchorLayout,positionBatch,apiStats}=require('./bench-fix.cjs');
+const {resolveSurvey,positionBatch,apiStats}=require('./bench-fix.cjs');
 const {verify}=require('./verify-live.cjs');
-const stand=require('./private/uwb.json');
-const anchors=anchorLayout(stand);
-const trackerId='board-'+stand.tagId;
+const {coordinates,matches,csvHeader,csvRow}=require('./record-fields.cjs');
+const local=require('./private/uwb.json');
+const trackerId='board-'+local.tagId;
 const iso=()=>new Date().toISOString();
 const lock=net.createServer(s=>s.destroy());
 let stopping=false;
 process.on('SIGINT',()=>{stopping=true;});
 process.on('SIGTERM',()=>{stopping=true;});
-
-function matches(point, ref) {
-  return point && point.companyId===stand.companyId && point.userId===null &&
-    point.trackerId===trackerId && point.source===ref.source &&
-    point.x===ref.x && point.z===ref.z && point.id===ref.id;
-}
 
 async function checkRun(token,summary,rows) {
   const {employees}=await request('tracking/current',token);
@@ -29,15 +23,15 @@ async function checkRun(token,summary,rows) {
   const db=await verify(trackerId,summary.start,summary.end);
   const count=list=>{
     const map=new Map(list.map(p=>[p.id,p]));
-    return rows.filter(r=>matches(map.get(r.id),r)).length;
+    return rows.filter(r=>matches(map.get(r.id),r,local.companyId,trackerId)).length;
   };
   const times=rows.map(r=>r.ms).sort((a,b)=>a-b);
   Object.assign(summary,{
-    currentId:current?.id, currentMatches:matches(current,rows.at(-1)),
+    currentId:current?.id, currentMatches:matches(current,rows.at(-1),local.companyId,trackerId),
     historyMatches:count(points), historyLimitReached:points.length===5000,
     postgresMatches:count(db.points), firstId:rows[0].id,lastId:rows.at(-1).id,
     medianMs:times[Math.floor(times.length/2)],maxMs:times.at(-1),
-    lastPosition:{x:rows.at(-1).x,z:rows.at(-1).z}
+    lastPosition:coordinates(rows.at(-1))
   });
   if(!summary.currentMatches || summary.postgresMatches!==rows.length ||
      (!summary.historyLimitReached && summary.historyMatches!==rows.length)) process.exitCode=2;
@@ -47,26 +41,29 @@ async function run(seconds) {
   if(addr!=='http://127.0.0.1:3101') throw Error('Expected the local test server');
   await new Promise((ok,fail)=>{
     lock.once('error',fail);
-    lock.listen('\\\\.\\pipe\\OpenFactoryUwbRecorder'+stand.companyId+'-'+stand.tagId,ok);
+    lock.listen('\\\\.\\pipe\\OpenFactoryUwbRecorder'+local.companyId+'-'+local.tagId,ok);
   });
   const health=await request('health');
   if(health.status!=='ok' || health.service!=='smartspace-api' ||
       health.details?.database?.engine!=='postgresql') throw Error('Local bench unavailable');
   const {token,user}=await login('uwb-usb',cfg.device);
-  if(user.companyId!==stand.companyId || user.companyName!=='Стенд UWB' ||
+  if(user.companyId!==local.companyId || user.companyName!=='Стенд UWB' ||
       user.login!=='uwb-usb' || !user.permissions?.includes('view_warehouse')) {
     throw Error('Device login is not assigned to the physical test warehouse');
   }
+  const {stand,anchors,planKey}=await resolveSurvey(local,process.env.UWB_PLAN_KEY,
+    ()=>request('warehouse/state',token));
+  const spatial=stand.mode==='xyz';
+  if (planKey) console.log('XYZ plan',planKey,'loaded. Restart after any change to the survey.');
   const previous=(await request('tracking/current',token)).employees.find(p=>p.trackerId===trackerId);
   const summary={start:iso(),trackerId,companyId:user.companyId,previousId:previous?.id??null,
-    input:'signed Wi-Fi UDP',anchors,slots:0,frames:0,sweeps:0,fixes:0,skips:{},posted201:0,
+    input:'signed Wi-Fi UDP',...(spatial ? {mode:'xyz',planKey} : {}),anchors,
+    slots:0,frames:0,sweeps:0,fixes:0,skips:{},posted201:0,
     recovered:0,approximate:0,within20cm:0};
   const dir=path.join(__dirname,'measurements');
   fs.mkdirSync(dir,{recursive:true});
   const file=path.join(dir,trackerId+'-'+summary.start.replace(/[:.]/g,'-'));
-  fs.writeFileSync(file+'.csv',
-    'sent_utc,received_utc,server_id,tracker_id,http_status,post_ms,x_m,z_m,rms_m,boot,seq21,seq22,seq23,seq24,m21,m22,m23,m24,age21_ms,age22_ms,age23_ms,age24_ms,excluded_anchor,source,consistency_m,local_bias_m,innovation_m,max_residual_m\n',
-    {flag:'wx'});
+  fs.writeFileSync(file+'.csv',csvHeader(spatial),{flag:'wx'});
   const start=performance.now(),rows=[];
   let next=start,cursor,lastId=previous?.id||0;
   console.log('Recording',trackerId,'from signed Wi-Fi frames. Ctrl+C to stop.',file+'.csv');
@@ -108,17 +105,16 @@ async function run(seconds) {
           const {point}=await request('tracking/positions',token,fix.payload,201);
           const ms=Math.round((performance.now()-t)*10)/10;
           if(!Number.isSafeInteger(point?.id) || point.id<=lastId ||
-              !matches(point,{...fix.payload,id:point.id})) throw Error('POST response differs from the sent position');
+              !matches(point,{...fix.payload,id:point.id},stand.companyId,trackerId))
+            throw Error('POST response differs from the sent position');
           lastId=point.id;
-          if(Number.isFinite(seconds)) rows.push({id:lastId,x:point.x,z:point.z,source:point.source,ms});
+          if(Number.isFinite(seconds)) rows.push({id:lastId,...coordinates(point),source:point.source,ms});
           summary.posted201++;
           const received=new Date(last.frame.received_at*1000).toISOString();
-          fs.appendFileSync(file+'.csv',[sent,received,lastId,trackerId,201,ms,point.x,point.z,
-            fix.rms,cursor.boot,...cursor.seqs,...fix.metres,...fix.ages,cursor.motion.excludedAnchor ?? '',
-            point.source,cursor.motion.consistency,cursor.motion.localBias,cursor.motion.innovation,
-            cursor.motion.maxResidual].join(',')+'\n');
+          fs.appendFileSync(file+'.csv',csvRow(sent,received,point,ms,fix));
           if(summary.posted201===1 || summary.posted201%10===0)
-            console.log('HTTP 201',summary.posted201,'id',point.id,'X',point.x,'Z',point.z,'ms',ms);
+            console.log('HTTP 201',summary.posted201,'id',point.id,'X',point.x,
+              ...(spatial ? ['Y',point.y] : []),'Z',point.z,'ms',ms);
         }
       }
       const now=performance.now();

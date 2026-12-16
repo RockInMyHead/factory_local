@@ -42,8 +42,9 @@ async function verify(trackerId, start, end) {
     // created_at is UTC TEXT, truncated to seconds. Both boundary seconds
     // are included. Match point.id from each HTTP 201 for an exact comparison.
     const result = await db.query(`
-      SELECT id, company_id, user_id, tracker_id, x, z, speed, accuracy, source, created_at
-      FROM employee_tracking_points
+      SELECT id, company_id, user_id, tracker_id, x, (to_jsonb(tp)->>'y')::double precision AS y,
+             z, speed, accuracy, source, created_at
+      FROM employee_tracking_points AS tp
       WHERE company_id=$1 AND tracker_id=$2 AND user_id IS NULL
         AND source <> 'demo-generator'
         AND created_at >= $3 AND ($4::text IS NULL OR created_at <= $4)
@@ -54,7 +55,8 @@ async function verify(trackerId, start, end) {
       count: result.rowCount,
       points: result.rows.map(p => ({
         id: id(p.id), companyId: id(p.company_id), userId: id(p.user_id), trackerId: p.tracker_id,
-        x: p.x, z: p.z, speed: p.speed, accuracy: p.accuracy, source: p.source, createdAt: p.created_at
+        x: p.x, ...(p.y == null ? {} : {y:p.y}), z: p.z,
+        speed: p.speed, accuracy: p.accuracy, source: p.source, createdAt: p.created_at
       }))
     };
   } finally {

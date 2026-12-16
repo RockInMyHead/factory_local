@@ -20,6 +20,15 @@ function drawing(): Warehouse2DPlan {
 describe('room-specific UWB survey', () => {
   beforeEach(() => state().resetWarehouse());
 
+  it('keeps the spatial mode and anchor elevations when editing a floor', () => {
+    const plan=drawing(),key=plan.roomId+':0';
+    const xyz={...survey,mode:'xyz' as const,anchors:survey.anchors.map((a,i)=>({...a,height:i%2 ? 2.4 : .3}))};
+    state().applyServerSnapshot({...snapshot(),warehouse2DPlans:{[key]:{...plan,uwbSurvey:xyz}}});
+    expect(state().warehouse2DPlans[key].uwbSurvey).toEqual(xyz);
+    state().saveWarehouse2DPlan({...plan,width:5});
+    expect(state().warehouse2DPlans[key].uwbSurvey).toEqual(xyz);
+  });
+
   it('survives hydration and the planner save/convert cycle without a metadata field', () => {
     const plan = drawing(), key = plan.roomId + ':0';
     const original = { ...plan, uwbSurvey: survey };

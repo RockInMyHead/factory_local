@@ -1,9 +1,12 @@
 'use strict';
 const test=require('node:test');
 const assert=require('node:assert/strict');
-const {anchorLayout,position,positionBatch}=require('./bench-fix.cjs');
+const {anchorLayout,resolveSurvey,position,positionBatch}=require('./bench-fix.cjs');
 const {apiTrace,hostTrace}=require('./trace-wifi.cjs');
 const {summarize}=require('./check-trace.cjs');
+const {planForStand}=require('./install-plan.cjs');
+const {coordinates,matches,csvHeader,csvRow}=require('./record-fields.cjs');
+const xyz=require('./uwb.xyz.example.json');
 const stand=require('./uwb.example.json');
 const a=anchorLayout(stand);
 const now=Date.now();
@@ -16,6 +19,141 @@ function fixture() {
   }};
 }
 const calc=(s,prev)=>position(s,stand,a,prev,now);
+function xyzFrame(x,y,z,k=0) {
+  const {frame}=fixture();
+  frame.received_at=(now+k*210)/1000;
+  for (const r of frame.ranges) {
+    const p=xyz.anchors.find(a=>a.id===r.anchor_id);
+    r.seq+=k*4;
+    r.m=Math.hypot(x-p.x,y-p.y,z-p.z);
+  }
+  frame.ranges.reverse();
+  return frame;
+}
+
+test('XYZ plan maps Y to height, preserves negative floor coordinates and keeps the planar room',()=>{
+  const planar=planForStand(stand);
+  assert.equal(planar.room.id,'uwb_bench_15');
+  assert.equal(planar.plan.uwbSurvey.mode,undefined);
+  assert.ok(planar.plan.uwbSurvey.anchors.every(a=>a.height===0));
+  assert.deepEqual(planar.room.floorPlan,{width:3.368,depth:6.211,centerX:.934,centerZ:2.3555});
+  const anchors=xyz.anchors.map(a=>({...a,x:a.x-10,z:a.z-7})).reverse();
+  const {room,plan}=planForStand({...xyz,anchors});
+  assert.notEqual(room.id,planar.room.id);
+  assert.equal(room.id,plan.roomId);
+  assert.equal(plan.uwbSurvey.mode,'xyz');
+  assert.deepEqual([room.floorPlan.centerX,room.floorPlan.centerZ],[-9,-4.5]);
+  assert.deepEqual(plan.uwbSurvey.anchors,anchors.reverse().map(({id,x,y,z})=>({id,x,z,height:y})));
+});
+
+test('XYZ never infers missing coordinates, mixes schemes or uses a coplanar survey',()=>{
+  const altered=change=>({...xyz,anchors:xyz.anchors.map((a,i)=>i===0?{...a,...change}:a)});
+  for (const bad of [altered({x:null}),altered({z:NaN}),altered({y:-.1}),altered({y:'0.3'}),
+    altered({id:22}),{...xyz,anchors:xyz.anchors.slice(1)},{...xyz,sides:stand.sides},
+    {...xyz,mode:'3d'},{...xyz,mode:undefined},{...xyz,anchors:xyz.anchors.map(a=>({...a,y:1}))},
+    {...xyz,anchors:xyz.anchors.map(a=>({...a,y:a.x+.1*a.z}))}]) {
+    assert.throws(()=>anchorLayout(bad));
+  }
+});
+
+test('explicit XYZ key overrides only the survey and cannot silently fall back',async()=>{
+  const {room,plan}=planForStand(xyz);
+  const key=room.id+':0';
+  const state={rooms:[room],warehouse2DPlans:{[key]:plan}};
+  const original=structuredClone(state);
+  let reads=0;
+  const read=async()=>{reads++;return state;};
+  const local=await resolveSurvey(stand,undefined,read);
+  assert.deepEqual(local.anchors,a);
+  assert.equal(reads,0);
+  const chosen=await resolveSurvey(stand,key,read);
+  assert.equal(reads,1);
+  assert.equal(chosen.planKey,key);
+  assert.equal(chosen.stand.mode,'xyz');
+  assert.equal(chosen.stand.tagId,stand.tagId);
+  assert.deepEqual(chosen.anchors,anchorLayout(xyz));
+  assert.deepEqual(state,original);
+  // An edit to the source during a recording cannot move its reference frame.
+  plan.uwbSurvey.anchors[0].height+=.1;
+  assert.equal(chosen.anchors[21].y,.3);
+  assert.equal(chosen.stand.anchors[0].y,.3);
+  await assert.rejects(resolveSurvey(stand,key,async()=>{throw Error('offline');}),/offline/);
+  await assert.rejects(resolveSurvey(stand,'',read));
+  await assert.rejects(resolveSurvey(stand,'other:0',read));
+  await assert.rejects(resolveSurvey({...stand,tagId:16},key,read));
+  const invalid=async change=>{
+    const snapshot=structuredClone(original);
+    change(snapshot,snapshot.warehouse2DPlans[key]);
+    await assert.rejects(resolveSurvey(stand,key,async()=>snapshot));
+  };
+  await invalid(s=>s.rooms.length=0);
+  await invalid((s,p)=>p.floorIndex=1);
+  await invalid((s,p)=>p.roomId='other');
+  await invalid((s,p)=>delete p.uwbSurvey.mode);
+  await invalid((s,p)=>delete p.uwbSurvey.anchors[0].height);
+  await invalid((s,p)=>p.uwbSurvey.anchors.forEach(a=>a.height=0));
+});
+
+test('XYZ recorder, trace and warehouse recover the same vertical step from four new ranges',()=>{
+  const {parseFrame,stepBenchBatch,surveyedLayout,planBounds,toDrawing}=require('../../src/lib/uwb/model.ts');
+  const layout=anchorLayout(xyz);
+  const {plan}=planForStand(xyz);
+  const bounds=planBounds(plan);
+  const survey=surveyedLayout(plan,bounds);
+  assert.equal(survey.mode,'xyz');
+  const frames=[.8,1.3,1.8].map((y,i)=>xyzFrame(.75,y,2.1,i));
+  const s={state:'connected',frame:frames[2],recent:[frames[1],frames[0],frames[1],frames[2]]};
+  const t=now+420;
+  const out=apiTrace(s,xyz,layout,null,t);
+  const sample={frame:parseFrame(s.frame),receivedAt:t,recent:s.recent};
+  const updates=stepBenchBatch(survey.anchors,survey.tagHeight,sample,null,{},survey.mode);
+  assert.equal(updates.length,3);
+  assert.equal(out.row.sweeps.length,3);
+  for(const [k,{fix}] of out.row.sweeps.entries()){
+    const {point}=updates[k].track;
+    assert.deepEqual(coordinates(fix),{x:.75,y:[.8,1.3,1.8][k],z:2.1});
+    const world=toDrawing(point.x,point.y,bounds);
+    assert.ok(Math.hypot(world.x-fix.x,point.height-fix.y,world.z-fix.z)<1e-8);
+    assert.equal(fix.t,point.at);
+    assert.ok(Math.abs(fix.gdop-point.gdop)<1e-8);
+  }
+  assert.deepEqual(positionBatch(s,xyz,layout,out.cursor,t+1).sweeps,[]);
+  const stats=summarize([{ts:t,lat:0,...out.row}]);
+  assert.equal(stats.atMedian.p95Radius,0);
+  assert.deepEqual(stats.atMedianXYZ,{x:.75,y:1.3,z:2.1,count:3,p95Radius:.5});
+  const broken=xyzFrame(.75,1,2.1,3);
+  broken.ranges[0].m+=25;
+  const bad=position({state:'connected',frame:broken},xyz,layout,out.cursor,now+630);
+  assert.equal(bad.skip,'inconsistent');
+  assert.equal(bad.payload,undefined);
+  broken.ranges.pop();
+  assert.equal(position({state:'connected',frame:broken},xyz,layout,bad.cursor,now+630).skip,'incomplete');
+});
+
+test('POST, verification and CSV distinguish a real floor reading from no Y in X/Z mode',()=>{
+  const spatial=position({state:'connected',frame:xyzFrame(1,0,2)},xyz,anchorLayout(xyz),null,now);
+  assert.deepEqual(coordinates(spatial.payload),{x:1,y:0,z:2});
+  const planar=calc(fixture());
+  for(const fix of [planar,spatial]){
+    const {payload,cursor}=fix;
+    const point={...payload,companyId:xyz.companyId,userId:null,id:17};
+    const check=p=>matches(p,{...payload,id:17},xyz.companyId,payload.trackerId);
+    assert.equal(check(point),true);
+    assert.equal(check({...point,y:cursor.spatial?undefined:0}),false);
+    const headers=csvHeader(cursor.spatial).trim().split(',');
+    const values=csvRow('sent','received',point,10,fix).trim().split(',');
+    assert.equal(headers.length,values.length);
+    assert.equal(headers.includes('y_m'),cursor.spatial);
+    if(cursor.spatial){
+      assert.equal(values[headers.indexOf('y_m')],'0');
+      assert.ok(Number(values[headers.indexOf('gdop')])>0);
+    }else{
+      assert.equal('y' in payload,false);
+      assert.equal(headers.at(-1),'max_residual_m');
+    }
+  }
+});
+
 test('survey measurements, axes and synthetic point, no HTTP writes',()=>{
   assert.equal(a[24].x,0);
   assert.ok(a[21].x>0 && a[22].z>0 && a[23].z>0);

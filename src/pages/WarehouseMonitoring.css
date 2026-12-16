@@ -1,3 +1,47 @@
+.uwb-mode {
+  display:flex;
+  gap:3px;
+  margin:4px 0 12px;
+  padding:3px;
+  border-radius:9px;
+  background:#edf2f8;
+}
+.uwb-mode button {
+  flex:1;
+  border-radius:7px;
+  font-size:12px;
+  font-weight:600;
+  color:#4c6580;
+  padding:8px 4px;
+}
+.uwb-mode button[aria-pressed=true] {
+  background:white;
+  box-shadow:0 1px 3px #29466c24;
+  color:#1156a3;
+}
+.uwb-spatial-help,.uwb-geometry-warning,.uwb-space-status {
+  font-size:12px;
+  line-height:1.55;
+  color:#486785;
+  margin:8px 0 14px;
+}
+.uwb-geometry-warning {
+  padding:9px 11px;
+  background:#fff4df;
+  border-left:3px solid #d48719;
+  color:#835007;
+}
+.uwb-space-status { margin:10px 16px }
+.uwb-map[hidden] {display:none}
+.uwb-save-survey {
+  display:flex;
+  align-items:end;
+  flex-wrap:wrap;
+  gap:8px;
+  margin:15px 0 8px;
+}
+.uwb-save-survey label { width:68px }
+.uwb-save-survey .uwb-button { flex:1 }
 .uwb-moving-tag {
   pointer-events: none;
   transition: transform 280ms linear;

@@ -1,0 +1,63 @@
+.uwb-space {
+  width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid #c5d8e9;
+  border-radius: 12px;
+  background: #f5f9fd;
+  color: #355676;
+  font-variant-numeric: tabular-nums;
+  user-select: none;
+}
+.uwb-space-tools,
+.uwb-space-tools > span,
+.uwb-space-tools > div,
+.uwb-space-tools button {
+  display: flex;
+  align-items: center;
+}
+.uwb-space-tools {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px 10px;
+  min-height: 48px;
+  border-bottom: 1px solid #d5e1ed;
+  background: white;
+  font-weight: 600;
+  font-size: 12px;
+  line-height: 1.1;
+}
+.uwb-space-tools > span { gap: 6px }
+.uwb-space-tools > div { gap: 2px; margin-left: auto }
+.uwb-space-tools output { min-width: 42px; text-align: center }
+.uwb-space-tools button {
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  cursor: pointer;
+  color: #204e7e;
+}
+.uwb-space-tools button:hover { background: #e9f2fb }
+.uwb-space-tools button[aria-pressed=true] { color: #fff; background: #235d9e }
+.uwb-space-tools button:disabled { opacity: .4; cursor: default }
+.uwb-space-tools button svg { width: 16px; height: 16px; cursor: inherit }
+.uwb-space svg.uwb-space-scene {
+  display: block;
+  width: 100%;
+  height: 410px;
+  background: radial-gradient(ellipse at 50% 45%, #fff, #edf5fc);
+  cursor: grab;
+  touch-action: none;
+  outline-offset: -3px;
+  font: 600 12px Inter, Arial, sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+.uwb-space svg.uwb-space-scene:active { cursor: grabbing }
+.uwb-space svg.uwb-space-scene:focus-visible,
+.uwb-space-tools button:focus-visible {
+  outline: 2px solid #2971ba;
+}

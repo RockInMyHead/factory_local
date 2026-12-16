@@ -47,6 +47,12 @@ function summarize(a) {
     sensor[id]={...gaps(g.map(r=>r.t)),median:med(g.map(r=>r.d))};
   }
   const x=med(fix.map(f=>f.x)), z=med(fix.map(f=>f.z));
+  const spatial=fix.filter(f=>Number.isFinite(f.y));
+  const y=med(spatial.map(f=>f.y));
+  // Keep the legacy X/Z radius. Compute the 3D centre only from points
+  // with an observed height, even when comparing traces of both formats.
+  const sx=med(spatial.map(f=>f.x)), sz=med(spatial.map(f=>f.z));
+  const spatialRadial=spatial.map(f=>Math.hypot(f.x-sx,f.y-y,f.z-sz)).sort((a,b)=>a-b);
   const radial=fix.map(f=>Math.hypot(f.x-x,f.z-z)).sort((a,b)=>a-b);
   const radios=a.filter(o=>Number.isFinite(o.replies));
   const change=k=>radios.length&&radios[0].run===radios.at(-1).run?radios.at(-1)[k]-radios[0][k]:null;
@@ -60,6 +66,8 @@ function summarize(a) {
       {...gaps(full.map(s=>s.t)),rejected:full.filter(s=>s.skip).length}:null,
     samples:gaps(samples.map(r=>r.t)),sensor,apiFixes:gaps(fix.map(f=>f.t)),skipped,
     atMedian:{x,z,p95Radius:radial.length?round(radial[Math.floor(radial.length*.95)]):null},
+    ...(spatial.length ? {atMedianXYZ:{x:sx,y,z:sz,count:spatial.length,
+      p95Radius:round(spatialRadial[Math.floor(spatial.length*.95)])}} : {}),
     hostErrors:a.filter(o=>o.host!=='wifi').length,apiErrors:a.filter(o=>o.api!=='connected').length,
     maxClientDelay:a.reduce((max,r)=>Math.max(max,r.lat),0)};
 }
