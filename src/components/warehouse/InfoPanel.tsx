@@ -1,3 +1,4 @@
+import { toast } from 'sonner';
 import { WarehouseBoxPalletButton, WarehouseCopyButton } from './WarehouseCopyButton';
 import { BrandIcon } from '@/components/product/BrandIcon';
 import { AddPrintTemplateLink } from '@/components/product/AddPrintTemplateLink';
@@ -404,6 +405,16 @@ export const InfoPanel = ({ objectsPanelEnabled = true }: InfoPanelProps) => {
   const removeShelf = useWarehouseStore((s) => s.removeShelf);
   const removePallet = useWarehouseStore((s) => s.removePallet);
   const removeBox = useWarehouseStore((s) => s.removeBox);
+  const unpackBox = useWarehouseStore((s) => s.unpackBox);
+  const [unpackTarget, setUnpackTarget] = useState('');
+  const [confirmUnpack, setConfirmUnpack] = useState(false);
+  const moveItemToBox = useWarehouseStore((s) => s.moveItemToBox);
+  const [existingItem, setExistingItem] = useState('');
+  useEffect(() => {
+    setUnpackTarget('');
+    setConfirmUnpack(false);
+    setExistingItem('');
+  }, [selectedItemId]);
   const openAddItemDialog = useWarehouseStore((s) => s.openAddItemDialog);
   const removeItem = useWarehouseStore((s) => s.removeItem);
   const quickFillPallet = useWarehouseStore((s) => s.quickFillPallet);
@@ -1053,7 +1064,42 @@ export const InfoPanel = ({ objectsPanelEnabled = true }: InfoPanelProps) => {
                 <WarehouseCopyButton id={selectedBox.id} type="box" name={selectedBox.name} />
                 <WarehouseBoxPalletButton boxId={selectedBox.id} parentPalletId={selectedBox.parentPalletId} />
               </div>
-              <button onClick={() => removeBox(selectedBox.id)} className="inline-flex min-h-10 w-full items-center justify-center gap-1 rounded-full border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-bold text-rose-700">
+              <label className="block text-xs font-semibold text-slate-700">
+                Переложить существующий товар
+                <select className="mt-1 block w-full rounded-lg border p-2" value={existingItem} onChange={event => setExistingItem(event.target.value)}>
+                  <option value="">Выберите товар без коробки</option>
+                  {items.filter(item => !item.boxId).map(item => <option key={item.id} value={item.id}>{item.name || item.id} · {item.quantity ?? 1} шт. · {item.id}</option>)}
+                </select>
+              </label>
+              <button type="button" disabled={!existingItem} className="min-h-10 w-full rounded-xl border bg-white text-xs font-bold disabled:opacity-50" onClick={() => {
+                if (!moveItemToBox(existingItem, selectedBox.id)) toast.error('Не удалось переложить товар. Проверьте свободное место в коробке.');
+                else selectItem(selectedBox.id, 'box');
+              }}>Переложить в эту коробку</button>
+              <label className="block text-xs font-semibold text-slate-700">
+                Куда переложить содержимое
+                <select className="mt-1 block w-full rounded-lg border p-2" value={unpackTarget} onChange={event => setUnpackTarget(event.target.value)}>
+                  <option value="">Оставить без размещения</option>
+                  {boxes.filter(box => box.id !== selectedBox.id).map(box => <option key={box.id} value={box.id}>{box.name} · {box.id}</option>)}
+                </select>
+              </label>
+              {confirmUnpack ? (
+                <div className="space-y-2 rounded-xl border border-blue-200 bg-blue-50 p-3 text-xs">
+                  <p>Коробка будет удалена. Товары и их количество сохранятся.</p>
+                  <div className="flex flex-wrap gap-2">
+                    <button type="button" className="rounded-lg border bg-white px-3 py-2" onClick={() => setConfirmUnpack(false)}>Отмена</button>
+                    <button type="button" className="rounded-lg bg-blue-600 px-3 py-2 text-white" onClick={() => {
+                      if (!unpackBox(selectedBox.id, unpackTarget || undefined)) {
+                        toast.error('Не удалось разместить содержимое. Проверьте место или выберите другую коробку.');
+                      }
+                      setConfirmUnpack(false);
+                    }}>Подтвердить</button>
+                  </div>
+                </div>
+              ) : (
+                <button type="button" className="min-h-10 w-full rounded-xl border border-blue-200 bg-white text-xs font-bold text-blue-700"
+                  onClick={() => setConfirmUnpack(true)}>Расформировать коробку</button>
+              )}
+              <button onClick={() => { if (window.confirm('Удалить коробку вместе с содержимым?')) removeBox(selectedBox.id); }} className="inline-flex min-h-10 w-full items-center justify-center gap-1 rounded-full border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-bold text-rose-700">
                 <Trash2 className="h-3 w-3" /> Удалить коробку
               </button>
             </div>

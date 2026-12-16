@@ -21,6 +21,7 @@ interface GroundDragOptions {
   roomId?: string;
   floorIndex?: number;
   enabled: boolean;
+  detachOnDrop?: boolean;
 }
 
 
@@ -38,6 +39,7 @@ export function useGroundObjectDrag(options: GroundDragOptions) {
     startClient: Point;
     moved: boolean;
     undoSaved: boolean;
+    destination?: Point;
   } | null>(null);
   const suppressClickRef = useRef(false);
   const cleanupRef = useRef<(() => void) | null>(null);
@@ -91,7 +93,10 @@ export function useGroundObjectDrag(options: GroundDragOptions) {
       if (drag?.pointerId !== nativeEvent.pointerId) return;
       end(nativeEvent.pointerId);
       if (nativeEvent.type === 'pointerup' && drag.moved && options.kind === 'box') {
-        dropBoxOnPallet(camera, scene, gl.domElement, options.id, nativeEvent, !drag.undoSaved);
+        const placed = dropBoxOnPallet(camera, scene, gl.domElement, options.id, nativeEvent, !drag.undoSaved);
+        if (!placed && options.detachOnDrop && drag.destination) {
+          useWarehouseStore.getState().moveSelectedObjectToPosition(drag.destination, true);
+        }
       }
     };
     const onBlur = () => { if (dragRef.current) end(dragRef.current.pointerId); };
@@ -123,6 +128,10 @@ export function useGroundObjectDrag(options: GroundDragOptions) {
       suppressClickRef.current = true;
     }
     if (!drag.moved) return;
+    if (options.detachOnDrop) {
+      drag.destination = [point.x + drag.offset[0], point.z + drag.offset[1]];
+      return;
+    }
     const state = useWarehouseStore.getState();
     const current = options.kind === 'pallet' ? state.pallets.find((row) => row.id === options.id)?.groundPosition
       : options.kind === 'box' ? state.boxes.find((row) => row.id === options.id)?.groundPosition

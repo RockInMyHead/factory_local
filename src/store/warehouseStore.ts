@@ -546,6 +546,7 @@ export interface WarehouseState {
   addGroundItem: (position: [number, number], kind?: WarehouseItemKind) => string | null;
   convertTechnicalGroundBoxToItem: (boxId: string) => string | null;
   removeBox: (id: string) => void;
+  unpackBox: (id: string, targetId?: string) => boolean;
   addItem: (
     targetId: string, // palletId OR boxId
     name: string,
@@ -3519,6 +3520,49 @@ export const useWarehouseStore = create<WarehouseState>((set, get) => ({
       };
     }),
 
+  unpackBox: (id, targetId) => {
+    let unpacked = false;
+    set(state => {
+      const box = state.boxes.find(row => row.id === id);
+      const target = targetId ? state.boxes.find(row => row.id === targetId) : undefined;
+      if (!box || targetId === id || (targetId && !target)) return state;
+      const siblings = target ? state.items.filter(row => row.boxId === target.id) : [];
+      const changes = new Map<string, WarehouseItem>();
+      for (const item of state.items.filter(row => row.boxId === id)) {
+        const slot = target ? findSlot(siblings) : { layer: 0, position: 0 };
+        if (!slot) return state;
+        const parent = target ?? box;
+        const next: WarehouseItem = {
+          ...item,
+          ...slot,
+          boxId: target?.id ?? null,
+          palletId: null,
+          shelfId: null,
+          shelfLevel: 0,
+          shelfSlot: 0,
+          groundPosition: null,
+          floorZoneId: null,
+          roomId: parent.roomId ?? state.activeRoomId,
+          floorIndex: parent.floorIndex ?? state.activeFloorIndex,
+        };
+        siblings.push(next);
+        changes.set(item.id, next);
+      }
+      pushWarehouseUndoSnapshot(state);
+      unpacked = true;
+      return {
+        boxes: state.boxes.filter(row => row.id !== id),
+        items: state.items.map(row => changes.get(row.id) ?? row),
+        selectedItemId: null,
+        selectedObjectType: null,
+        itemInfoOpen: false,
+        highlightedItemId: null,
+        highlightedObjectType: null,
+      };
+    });
+    return unpacked;
+  },
+
   prepareNextLayerOnPallet: (palletId) =>
     set((state) => {
       const existing = state.items.filter((i) => i.palletId === palletId);
@@ -3826,6 +3870,7 @@ export const useWarehouseStore = create<WarehouseState>((set, get) => ({
       const slot = findSlot(existingOnTarget);
       if (!slot) return state;
 
+      pushWarehouseUndoSnapshot(state);
       success = true;
       return {
         items: state.items.map((i) =>
@@ -4401,6 +4446,7 @@ export const useWarehouseStore = create<WarehouseState>((set, get) => ({
           result = 'not-ground';
           return state;
         }
+        if (floorPlacementBlocked(state, box.id, position, box.sizeW, box.sizeD, box.rotation ?? 0)) return state;
         pushWarehouseUndoSnapshot(state);
         result = 'ok';
         return {
@@ -4415,6 +4461,9 @@ export const useWarehouseStore = create<WarehouseState>((set, get) => ({
                 }
               : b,
           ),
+          items: state.items.map(item => item.boxId === box.id ? {
+            ...item, ...scopePatch(state), groundPosition: null, floorZoneId: null,
+          } : item),
         };
       }
 
