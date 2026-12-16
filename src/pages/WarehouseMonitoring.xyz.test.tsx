@@ -54,6 +54,20 @@ it('shows XYZ in drawing axes, displays the true spheres and only saves the chos
     expect(writes[0].survey.anchors[0]).toEqual({id:21,x:0,z:0,height:.45});
     expect(screen.getByLabelText('Y, м')).toHaveValue(.45);
 });
+it('holds a new spatial floor until every antenna height is measured, including zero',async()=>{
+    const writes=await openPage(pins.map(a=>({...a,height:null})));
+    expect(document.querySelector('.uwb-geometry-warning')).toHaveTextContent('Задайте высоту Y');
+    expect(document.querySelector('.uwb-survey-position')).toBeNull();
+    expect(screen.getByRole('button',{name:'3D · Сферы'})).toBeDisabled();
+    for(const [i,y] of [0,2.4,.3,2.4].entries()){
+        fireEvent.click(document.querySelectorAll('.uwb-anchor-list button')[i]);
+        const field=screen.getByLabelText('Y, м');
+        expect(field).toHaveValue(null);
+        fireEvent.change(field,{target:{value:String(y)}});
+    }
+    expect(screen.getByRole('button',{name:'Сохранить на складе'})).toBeEnabled();
+    expect(writes).toEqual([]);
+});
 it('does not silently use the preset height on a coplanar survey',async()=>{
     await openPage(pins.map(a=>({...a,height:2})));
     expect(document.querySelector('.uwb-geometry-warning')).toHaveTextContent('плоскости');

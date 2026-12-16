@@ -109,13 +109,22 @@ internal sealed class Feed
         device = identity;
     }
 
-    public void Start()
+    internal string Transport = "off";
+    public void Start(string transport = "both")
     {
         if (device == null) return; // Local demo only. Never open an arbitrary serial port.
-        thread = new Thread(Listen) { IsBackground = true, Name = "Tag USB reader" };
-        thread.Start();
-        radioThread = new Thread(ListenRadio) { IsBackground = true, Name = "Tag LAN reader" };
-        radioThread.Start();
+        Transport = transport;
+        if (transport == "usb" || transport == "both")
+        {
+            thread = new Thread(Listen) { IsBackground = true, Name = "Tag USB reader" };
+            thread.Start();
+        }
+        if (transport == "wifi" || transport == "both")
+        {
+            if (transport == "wifi") Pause(true);
+            radioThread = new Thread(ListenRadio) { IsBackground = true, Name = "Tag LAN reader" };
+            radioThread.Start();
+        }
     }
 
     public bool Pause(bool pause)
@@ -421,18 +430,39 @@ internal sealed class Feed
                 data.Append(row.json);
                 first = false;
             }
+#if SPATIAL
+            return data.Append("],\"transport\":\"").Append(Transport).Append("\"}").ToString();
+#else
             return data.Append("]}").ToString();
+#endif
         }
     }
 }
 
 internal static class Host
 {
+#if SPATIAL
+    const int Port = 8766;
+    const string Authority = "127.0.0.1:8766";
+    static readonly object SourceLock = new object();
+    static void SetSource(string transport)
+    {
+        lock (SourceLock)
+        {
+            if (stopping || feed.Transport == transport) return;
+            feed.Close();
+            var next = new Feed(Pairing.Resolve(Pairing.Folder));
+            if (transport != "off") next.Start(transport);
+            feed = next;
+        }
+    }
+#else
     const int Port = 8765;
     const string Authority = "127.0.0.1:8765";
+#endif
     const string Origin = "http://" + Authority;
     static readonly string Root = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "web");
-    static Feed feed;
+    static volatile Feed feed;
     static volatile bool stopping;
     static int openClients;
 
@@ -446,7 +476,7 @@ internal static class Host
     {
         bool browser = Array.IndexOf(args, "--no-browser") < 0;
         bool first;
-        using (var mutex = new Mutex(true, @"Local\UwbRoom_8765", out first))
+        using (var mutex = new Mutex(true, @"Local\UwbRoom_" + Port, out first))
         {
             if (!first)
             {
@@ -459,13 +489,15 @@ internal static class Host
             try { listener.Start(24); }
             catch (SocketException)
             {
-                if (browser) MessageBox.Show("Локальный порт 8765 занят. Закройте другое приложение на этом порту.", "UWB Room");
+                if (browser) MessageBox.Show("Локальный порт " + Port + " занят. Закройте другое приложение на этом порту.", "UWB Room");
                 return 1;
             }
             try
             {
+#if !SPATIAL
                 if (Array.IndexOf(args, "--wifi-only") >= 0) feed.Pause(true);
                 feed.Start();
+#endif
                 var worker = new Thread(delegate() { Accept(listener); }) { IsBackground = true };
                 worker.Start();
                 Application.EnableVisualStyles();
@@ -477,8 +509,13 @@ internal static class Host
                     tray.Text = "UWB Room · ESP32-C3";
                     tray.DoubleClick += delegate { OpenPage(); };
                     menu.Items.Add("Открыть карту", null, delegate { OpenPage(); });
+#if SPATIAL
+                    tray.Text = "Контур XYZ · ESP32-C3";
+                    menu.Items.Add("Отключить источник", null, delegate { SetSource("off"); });
+#else
                     var toggle = menu.Items.Add("Освободить COM", null, delegate { feed.Pause(!feed.Paused); });
                     menu.Opening += delegate { toggle.Text = feed.Paused ? "Подключить USB" : "Освободить COM"; };
+#endif
                     menu.Items.Add("Завершить работу", null, delegate { stopping = true; });
                     tray.ContextMenuStrip = menu;
                     tray.Visible = true;
@@ -579,12 +616,21 @@ internal static class Host
                 stopping = true;
                 return;
             }
+#if SPATIAL
+            if (path == "/usb" || path == "/wifi" || path == "/off")
+            {
+                SetSource(path.Substring(1));
+                Json(stream, "{\"ok\":true}");
+                return;
+            }
+#else
             if (path == "/pause" || path == "/resume")
             {
                 if (!feed.Pause(path == "/pause")) { Error(stream, "503 Service Unavailable"); return; }
                 Json(stream, "{\"ok\":true}");
                 return;
             }
+#endif
             Error(stream, "404 Not Found");
             return;
         }

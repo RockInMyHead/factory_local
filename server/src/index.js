@@ -111,7 +111,8 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const JWT_SECRET = process.env.JWT_SECRET || 'dev-only-secret-change-me';
 const PORT = Number(process.env.PORT) || 3001;
 const DEFAULT_COMPANY = process.env.DEFAULT_COMPANY || 'Умный склад';
-const AUTH_COOKIE = 'warehouse_auth_token';
+// Cookie scope is shared by the two local ports. Match the dedicated XYZ client.
+const AUTH_COOKIE = process.env.SCLAD_UWB_XYZ_ONLY === '1' ? 'warehouse_xyz_auth_token' : 'warehouse_auth_token';
 const AUTH_COOKIE_MAX_AGE_MS = 10 * 365 * 24 * 60 * 60 * 1000;
 const ACTIVE_SESSION_TIMEOUT_MS = 2 * 60 * 1000;
 const DEFAULT_COMPANY_FEATURES = Object.freeze({
@@ -4363,7 +4364,7 @@ app.get('/api/warehouse/state', authMiddleware, requirePermission('view_warehous
   }
 });
 
-installUwbSurvey(app, { db, authMiddleware, requirePermission });
+if (process.env.SCLAD_UWB_XZ_ONLY !== '1') installUwbSurvey(app, { db, authMiddleware, requirePermission });
 
 app.put('/api/warehouse/state', authMiddleware, requirePermission('edit_warehouse'), (req, res) => {
   let beforeState = null;
@@ -4589,8 +4590,14 @@ if (process.env.HOST === '127.0.0.1') {
     if (!Number.isSafeInteger(companyId) || companyId <= 0 || source) {
       throw new Error('Invalid warehouse or conflicting UWB sources');
     }
-    const { createSignedTag } = await import('./uwbSignedTag.js');
-    signedUwb = createSignedTag(options);
+    const sharedPort = process.env.SCLAD_UWB_SHARED_PORT;
+    if (sharedPort) {
+      const { createSharedTag } = await import('./uwbSharedTag.js');
+      signedUwb = createSharedTag(options, Number(sharedPort));
+    } else {
+      const { createSignedTag } = await import('./uwbSignedTag.js');
+      signedUwb = createSignedTag(options);
+    }
     ranges = (req, res) => {
       res.set('Cache-Control', 'no-store');
       if (Number(req.user.companyId) !== companyId) {
@@ -4609,7 +4616,8 @@ if (process.env.SCLAD_BUILTIN_UWB === '1' && process.env.HOST === '127.0.0.1') {
   app.get('/api/uwb/frame', authMiddleware, requirePermission('view_warehouse'), localUwbFrame);
 }
 
-installTrackingPoints(app, { db, authMiddleware, requirePermission, trackingWindowHours });
+installTrackingPoints(app, { db, authMiddleware, requirePermission, trackingWindowHours,
+  requireHeight: process.env.SCLAD_UWB_XYZ_ONLY === '1', planarOnly: process.env.SCLAD_UWB_XZ_ONLY === '1' });
 
 app.post('/api/tracking/generate-demo', authMiddleware, requirePermission('view_warehouse'), (req, res) => {
   const companyId = req.user.companyId;

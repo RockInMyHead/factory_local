@@ -1,7 +1,8 @@
 param([ValidateSet("start","stop","status","restart-api")][string]$Action = "start")
 $ErrorActionPreference = 'Stop'
 Set-Location -LiteralPath $PSScriptRoot
-$addr = "http://127.0.0.1:3101"
+$apiPort = if (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'private\xyz.flag')) {3102} else {3101}
+$addr = "http://127.0.0.1:$apiPort"
 $node = (Get-Command node.exe -ErrorAction Stop).Source
 function Get-FactoryHealth {
     try { Invoke-RestMethod -Uri "$addr/api/health" -TimeoutSec 3 -MaximumRedirection 0 }
@@ -22,11 +23,11 @@ if ($Action -eq 'status') {
 }
 if ($Action -in 'stop','restart-api') {
     if ($health) {
-        if (!(Test-FactoryProcess $health)) { throw 'Another service is using port 3101.' }
+        if (!(Test-FactoryProcess $health)) { throw "Another service is using port $apiPort." }
         $appProcess = Get-Process -Id $health.pid
         Stop-Process -InputObject $appProcess -ErrorAction Stop
         if (!$appProcess.WaitForExit(8000)) {throw 'API process did not stop'}
-    } elseif (Get-NetTCPConnection -State Listen -LocalPort 3101 -ErrorAction SilentlyContinue) {
+    } elseif (Get-NetTCPConnection -State Listen -LocalPort $apiPort -ErrorAction SilentlyContinue) {
         throw 'HTTP port occupied by unknown process. No changes made.'
     }
     if ($Action -eq 'stop') {
@@ -37,11 +38,11 @@ if ($Action -in 'stop','restart-api') {
     $health = $null
 }
 if ($health) {
-    if (!(Test-FactoryProcess $health)) { throw 'Another service is using port 3101.' }
+    if (!(Test-FactoryProcess $health)) { throw "Another service is using port $apiPort." }
     Write-Host "Already running: $addr/login"
     exit 0
 }
-if (Get-NetTCPConnection -State Listen -LocalPort 3101 -ErrorAction SilentlyContinue) {throw 'Port 3101 already in use'}
+if (Get-NetTCPConnection -State Listen -LocalPort $apiPort -ErrorAction SilentlyContinue) {throw "Port $apiPort already in use"}
 & $node lab.cjs db
 if ($LASTEXITCODE) { throw 'PostgreSQL start failed. See private\postgres.log' }
 $api = Start-Process -FilePath $node -WorkingDirectory $PSScriptRoot -ArgumentList ('"'+(Join-Path $PSScriptRoot 'lab.cjs')+'" serve') -WindowStyle Hidden -PassThru -RedirectStandardOutput (Join-Path $PSScriptRoot 'private\api.log') -RedirectStandardError (Join-Path $PSScriptRoot 'private\api-errors.log')

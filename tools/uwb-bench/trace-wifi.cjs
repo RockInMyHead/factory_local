@@ -63,15 +63,18 @@ async function trace(lock){
   if (!Number.isInteger(duration) || duration<1 || duration>3600) throw Error('Expected 1..3600 seconds');
   const {login, request, cfg} = require('./api.cjs');
   const local = require('./private/uwb.json');
+  const {xyzOnly,xzOnly,localPlanKey}=require('./lab.cjs');
   // A second device login invalidates a running recorder's token.
   await new Promise((ok,fail)=>{
     lock.once('error',fail);
-    lock.listen('\\\\.\\pipe\\OpenFactoryUwbRecorder'+local.companyId+'-'+local.tagId,ok);
+    lock.listen('\\\\.\\pipe\\OpenFactoryUwbRecorder'+(xyzOnly?'XYZ':'')+local.companyId+'-'+local.tagId,ok);
   });
   const {token,user} = await login('uwb-usb',cfg.device);
   if (user.companyId!==local.companyId) throw Error('Unexpected warehouse');
-  const {stand,anchors,planKey}=await resolveSurvey(local,process.env.UWB_PLAN_KEY,
+  const {stand,anchors,planKey}=await resolveSurvey(local,localPlanKey(local.tagId),
     ()=>request('warehouse/state',token));
+  if (xzOnly && stand.mode==='xyz') throw Error('Use a planar survey for the X/Z receiver');
+  if (xyzOnly && stand.mode!=='xyz') throw Error('Use a spatial survey for the XYZ receiver');
   if (planKey) console.log('XYZ plan',planKey,'loaded. Restart after any change to the survey.');
   const start = Date.now(), base = path.join(__dirname,'measurements','trace-'+start);
   const log = base+'.ndjson';

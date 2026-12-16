@@ -99,7 +99,10 @@ export function asSpatialAnchor(a:Anchor) {
     return {id:a.id,x:a.x,y:a.z,z:a.y};
 }
 export function geometryWarning(layout:Layout):string|null {
-    return layout.mode==='xyz' ? spatialLayoutIssue(layout.anchors.map(asSpatialAnchor)) : null;
+    if(layout.mode!=='xyz')return null;
+    const pending=layout.anchors.filter(a=>a.z===null).map(a=>'№'+a.id);
+    if(pending.length)return 'Задайте высоту Y от пола для '+pending.join(', ')+'. Проверьте X и Z по положению антенн.';
+    return spatialLayoutIssue(layout.anchors.map(asSpatialAnchor));
 }
 
 function benchRows(anchors: Anchor[], ranges: Range[], tagZ: number, mode:TrackingMode) {
@@ -295,7 +298,8 @@ export function readLayout(raw: unknown): Layout {
         throw Error('Неверный формат расстановки');
     const seen = new Set<number>();
     const anchors = v.anchors.map(a => {
-        if (!Number.isInteger(a.id) || a.id < 0 || a.id > 44 || seen.has(a.id) || ![a.x, a.y, a.z].every(Number.isFinite) || Math.abs(a.x) > 10000 || Math.abs(a.y) > 10000 || a.z < 0 || a.z > 100)
+        if (!Number.isInteger(a.id) || a.id < 0 || a.id > 44 || seen.has(a.id) || ![a.x, a.y].every(Number.isFinite) ||
+            (!Number.isFinite(a.z) && !(v.mode==='xyz' && a.z===null)) || Math.abs(a.x) > 10000 || Math.abs(a.y) > 10000 || a.z < 0 || a.z > 100)
             throw Error('Некорректные координаты или повтор ID');
         seen.add(a.id);
         return { id: a.id, x: a.x, y: a.y, z: a.z };
@@ -354,7 +358,7 @@ export function spatialSurvey(plan:Warehouse2DPlan, layout:Layout, tagId:number)
 export function readWorldLayout(raw:Layout,bounds:ReturnType<typeof planBounds>):Layout {
     if (raw?.mode!=='xyz' || !Array.isArray(raw.anchors)) throw Error('Нужны координаты XYZ.');
     const anchors=raw.anchors.map(a=>{
-        if (!a || ![a.x,a.y,a.z].every(Number.isFinite) || a.x<bounds.minX || a.x>bounds.maxX ||
+        if (!a || ![a.x,a.z].every(Number.isFinite) || (!Number.isFinite(a.y)&&a.y!==null) || a.x<bounds.minX || a.x>bounds.maxX ||
             a.z<bounds.minZ || a.z>bounds.maxZ) throw Error('Проверьте координаты XYZ и границы плана.');
         return {id:a.id,...fromDrawing(a.x,a.z,bounds),z:a.y};
     });

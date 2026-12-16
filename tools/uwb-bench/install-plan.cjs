@@ -47,10 +47,12 @@ function planForStand(stand) {
 }
 
 async function install() {
-  const { addr, priv } = require('./lab.cjs');
+  const { addr, priv, xyzOnly, xzOnly } = require('./lab.cjs');
   const { login, cfg, request } = require('./api.cjs');
   const stand = require('./private/uwb.json');
-  if (addr !== 'http://127.0.0.1:3101' || !Number.isSafeInteger(stand.companyId) ||
+  if (xyzOnly && stand.mode!=='xyz') throw Error('XYZ-only installation requires a spatial survey');
+  if (xzOnly && stand.mode==='xyz') throw Error('X/Z installation requires a planar survey');
+  if (addr !== (xyzOnly?'http://127.0.0.1:3102':'http://127.0.0.1:3101') || !Number.isSafeInteger(stand.companyId) ||
       stand.companyId <= 0 || !Number.isInteger(stand.tagId) || stand.tagId < 0 || stand.tagId > 255)
     throw Error('Unexpected stand');
   const {room,plan} = planForStand(stand);

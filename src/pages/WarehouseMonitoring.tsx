@@ -14,6 +14,9 @@ import { wallPolygon } from '@/components/warehouse/plannerGeometry';
 import type { Warehouse2DPlan } from '@/store/warehouseStore';
 import './WarehouseMonitoring.css';
 
+const xyzOnly = import.meta.env.VITE_SCLAD_SPATIAL_ONLY === 'true';
+const xzOnly = import.meta.env.VITE_SCLAD_PLANAR_ONLY === 'true';
+if (xyzOnly && xzOnly) throw Error('Choose a single receiver profile');
 const builtinUwb = import.meta.env.VITE_SCLAD_BUILTIN_UWB === 'true';
 function nextAnchorId(anchors: Pick<Anchor, 'id'>[]) {
     return Array.from({ length: 45 }, (_, i) => (i + 1) % 45)
@@ -160,20 +163,27 @@ function Workspace({ plan, state, scope, live, onSaved }: {
     const survey = useMemo(() => surveyedLayout(plan, bounds), [plan, bounds]);
     const revision = survey ? JSON.stringify(plan.uwbSurvey) : undefined;
     const origin = `${bounds.minX}:${bounds.maxZ}:${bounds.maxX}:${bounds.minZ}`;
-    const initial: Layout = survey ?? {...emptyLayout(),mode:'xyz'};
+    const initial: Layout = xzOnly
+        ? (survey && survey.mode!=='xyz' ? survey : emptyLayout())
+        : survey && xyzOnly && survey.mode!=='xyz'
+            ? {...survey,mode:'xyz',anchors:survey.anchors.map(a=>({...a,z:null}))}
+            : survey ?? {...emptyLayout(),mode:'xyz'};
     const [layout, setLayout] = useState<Layout>(() => { try {
         const raw = localStorage.getItem(key);
         if (!raw)
             return initial;
         const saved = JSON.parse(raw);
-        return saved.origin === origin && saved.revision === revision ? readLayout(saved.layout) : initial;
+        return saved.origin === origin && saved.revision === revision && (!xyzOnly || saved.layout?.mode==='xyz')
+            && (!xzOnly || saved.layout?.mode!=='xyz')
+            ? readLayout(saved.layout) : initial;
     }
     catch {
         return initial;
     } });
     const spatial=layout.mode==='xyz';
     const drawingAxes=!!survey || spatial;
-    const [showSpace,setShowSpace]=useState(!!spatial && layout.anchors.length>=4);
+    const needsY=spatial && layout.anchors.some(a=>a.z===null);
+    const [showSpace,setShowSpace]=useState(!!spatial && !needsY && layout.anchors.length>=4);
     const issue=useMemo(()=>geometryWarning(layout),[layout]);
     const spaceAnchors=useMemo(()=>worldAnchors(layout,bounds),[layout,bounds]);
     const weak=useMemo(()=>spatial?spatialLayoutWarning(spaceAnchors):null,[spatial,spaceAnchors]);
@@ -239,7 +249,7 @@ function Workspace({ plan, state, scope, live, onSaved }: {
     const [track, setTrack] = useState<BenchTrack | null>(null);
     const ranges = freshRanges(sample, now, benchSweep ? 1500 : 3000);
     const position = issue ? null : benchSweep ? visibleBench(track,sample,now) : locate(layout.anchors, ranges, layout.tagHeight);
-    const volume=spatial && showSpace && !placing && layout.anchors.length>0;
+    const volume=spatial && showSpace && !placing && layout.anchors.length>0 && !needsY;
     const spacePoint=spatial && position?.height!=null ?
         {...toDrawing(position.x,position.y,bounds),y:position.height,approximate:position.approximate} : null;
     const trail=useMemo(()=>volume ? points.flatMap(p=>p.height==null ? [] :
@@ -406,7 +416,7 @@ function Workspace({ plan, state, scope, live, onSaved }: {
             return;
         }
         const p = fromDrawing(x, z, bounds);
-        setLayout(l => ({ ...l, anchors: [...l.anchors, { id, x: placementCoordinate(p.x, width), y: placementCoordinate(p.y, depth), z: 2 }] }));
+        setLayout(l => ({ ...l, anchors: [...l.anchors, { id, x: placementCoordinate(p.x, width), y: placementCoordinate(p.y, depth), z: spatial ? null : 2 }] }));
         setSelected(id);
         setPlacing(false);
         setNotice('Якорь добавлен. Уточните его высоту и координаты.');
@@ -470,6 +480,8 @@ function Workspace({ plan, state, scope, live, onSaved }: {
         const raw = JSON.parse(await file.text());
         if (raw.roomId !== plan.roomId || raw.floorIndex !== plan.floorIndex || raw.width !== width || raw.depth !== depth || raw.origin !== origin)
             throw Error('Расстановка относится к другому помещению, этажу или размеру плана');
+        if(xzOnly && raw.layout?.mode==='xyz') throw Error('Для этой системы нужен файл X/Z.');
+        if(xyzOnly && raw.layout?.mode!=='xyz') throw Error('Для этой системы нужен файл XYZ.');
         const next=raw.layout?.mode==='xyz'?readWorldLayout(raw.layout,bounds):readLayout(raw.layout);
         setLayout(next);
         setShowSpace(next.mode==='xyz');
@@ -505,15 +517,15 @@ function Workspace({ plan, state, scope, live, onSaved }: {
           svgRef.current?.scrollIntoView({ block: 'nearest' });
       }}/>}
       <aside className="uwb-panel uwb-devices"><div className="uwb-panel-heading"><h2>Якоря</h2><span>{survey ? 'На плане · '+layout.anchors.length : layout.anchors.length+' / 45'}</span></div>
-        <div className="uwb-mode" role="group" aria-label="Расчёт положения">
-          <button type="button" aria-pressed={!spatial} onClick={()=>changeMode(false)}>Плоскость X/Z</button>
+        {xyzOnly || xzOnly ? <div className="uwb-survey-source"><strong>{xyzOnly ? 'Пространство XYZ' : 'Плоскость X/Z'}</strong></div> : <div className="uwb-mode" role="group" aria-label="Расчёт положения">
+          <button type="button" aria-pressed={!spatial} disabled={needsY} onClick={()=>changeMode(false)}>Плоскость X/Z</button>
           <button type="button" aria-pressed={spatial} onClick={()=>changeMode(true)}>Пространство XYZ</button>
-        </div>
+        </div>}
         {spatial && <p className="uwb-spatial-help">X и Z — координаты на плане. Y — высота антенны от пола, м.</p>}
         {(issue||weak) && <p className="uwb-geometry-warning" role="status">{issue||weak}</p>}
-        {survey && <div className="uwb-survey-source">{localEdit ? <><span>Изменено в браузере</span><button type="button" onClick={() => {setSelected(null); setPlacing(false); setLayout(survey);setShowSpace(survey.mode==='xyz');setAssignedTag(String(plan.uwbSurvey?.tagId??''));}}>Вернуть с сервера</button></> : <span>Расстановка с сервера</span>}</div>}
+        {survey && <div className="uwb-survey-source">{localEdit ? <><span>Изменено в браузере</span><button type="button" onClick={() => {setSelected(null); setPlacing(false); setLayout(initial);setShowSpace(initial.mode==='xyz');setAssignedTag(String(plan.uwbSurvey?.tagId??''));}}>Вернуть с сервера</button></> : <span>Расстановка с сервера</span>}</div>}
         <div className="uwb-add"><label><span>ID</span><input title="ID якоря" type="number" min={0} max={44} value={anchorId} onChange={e => setAnchorId(e.target.value)}/></label><button className={`uwb-button ${placing ? '' : 'uwb-button--primary'}`} onClick={() => setPlacing(!placing)}><Plus size={16}/>{placing ? 'Отменить' : 'На план'}</button></div>
-        <div className="uwb-anchor-list" aria-label="Расставленные якоря">{!layout.anchors.length ? <p className="uwb-small-empty">Укажите ID и выберите точку на плане.</p> : layout.anchors.map(a => { const r = ranges.find(r => r.anchor_id === a.id), any = sample?.frame.ranges.find(r => r.anchor_id === a.id); return <button className={`uwb-anchor ${selected === a.id ? 'is-selected' : ''}`} key={a.id} onClick={() => setSelected(a.id)}><span className="uwb-anchor-icon" style={{color:anchorColor(a.id)}}><Radio size={18}/></span><span><b>Якорь {a.id}</b><small>{spatial ? `X ${fmt(a.x+bounds.minX)} · Y ${fmt(a.z)} · Z ${fmt(bounds.maxZ-a.y)}` : survey ? `X ${fmt(a.x+bounds.minX)} · Z ${fmt(bounds.maxZ-a.y)} м` : `X ${fmt(a.x)} · Y ${fmt(a.y)} м`}</small></span><span className={r ? 'uwb-live' : 'uwb-muted'}>{r ? `${fmt(r.m)} м` : any ? 'Устарело' : 'Нет данных'}</span></button>; })}</div>
+        <div className="uwb-anchor-list" aria-label="Расставленные якоря">{!layout.anchors.length ? <p className="uwb-small-empty">Укажите ID и выберите точку на плане.</p> : layout.anchors.map(a => { const r = ranges.find(r => r.anchor_id === a.id), any = sample?.frame.ranges.find(r => r.anchor_id === a.id); return <button className={`uwb-anchor ${selected === a.id ? 'is-selected' : ''}`} key={a.id} onClick={() => setSelected(a.id)}><span className="uwb-anchor-icon" style={{color:anchorColor(a.id)}}><Radio size={18}/></span><span><b>Якорь {a.id}</b><small>{spatial ? `X ${fmt(a.x+bounds.minX)} · Y ${a.z===null?'—':fmt(a.z)} · Z ${fmt(bounds.maxZ-a.y)}` : survey ? `X ${fmt(a.x+bounds.minX)} · Z ${fmt(bounds.maxZ-a.y)} м` : `X ${fmt(a.x)} · Y ${fmt(a.y)} м`}</small></span><span className={r ? 'uwb-live' : 'uwb-muted'}>{r ? `${fmt(r.m)} м` : any ? 'Устарело' : 'Нет данных'}</span></button>; })}</div>
         {selectedAnchor && <section className="uwb-anchor-editor"><div className="uwb-panel-heading"><h3>Якорь {selectedAnchor.id}</h3><button onClick={() => { setLayout(l => ({ ...l, anchors: l.anchors.filter(a => a.id !== selected) })); setSelected(null); }} aria-label={`Удалить якорь ${selectedAnchor.id}`}><Trash2 size={16}/></button></div>
           <div className="uwb-coordinate-fields">{(spatial ? ['x','z','y'] as const : ['x','y','z'] as const).map(axis => {
             const field = axis === 'x' ? 'X' : axis === 'y' ? (drawingAxes ? 'Z' : 'Y') : spatial ? 'Y' : 'Высота';
@@ -522,7 +534,8 @@ function Workspace({ plan, state, scope, live, onSaved }: {
             const limit = axis === 'x' ? width : axis === 'y' ? depth : 100;
             const end = axisStart + dir * limit;
             return <label key={axis}>{field}, м<input type="number" min={Math.min(axisStart,end)} max={Math.max(axisStart,end)}
-              step="0.001" value={Number((axisStart+dir*selectedAnchor[axis]).toFixed(3))} onChange={e=>{
+              step="0.001" placeholder="—" value={selectedAnchor[axis]===null ? '' : Number((axisStart+dir*selectedAnchor[axis]).toFixed(3))} onChange={e=>{
+                if (spatial && axis==='z' && !e.target.value) {updateAnchor(selectedAnchor.id,{z:null});return;}
                 const next=(e.target.valueAsNumber-axisStart)*dir;
                 if (Number.isFinite(next) && next>=0 && next<=limit) updateAnchor(selectedAnchor.id,{[axis]:next});
               }}/></label>;
@@ -555,7 +568,7 @@ function Workspace({ plan, state, scope, live, onSaved }: {
     {settings && <section className="uwb-settings"><div className="uwb-panel-heading"><div><p className="uwb-eyebrow">ПОДКЛЮЧЕНИЕ</p><h2>Источник расстояний</h2></div><button onClick={() => setSettings(false)} aria-label="Закрыть настройки"><X size={20}/></button></div>{!localFeed && !builtinUwb && <p>Локальный мост получает <code>/api/ranges</code> от ESP32 и отдаёт данные этой странице. Одна ESP32 — одна метка.</p>}<div className="uwb-source-row">{localFeed ? <b>Локальный сервер · ESP32</b> : <label>{builtinUwb ? 'IP-адрес ESP32' : 'Адрес API моста'}<input value={source} disabled={running} onChange={e => setSource(e.target.value)} placeholder={builtinUwb ? "192.168.1.89" : "http://127.0.0.1:8788/api/state"}/></label>}{running ? <button className="uwb-button" onClick={() => { setRunning(false); setSample(null); setConnectionError(''); }}><Square size={16}/>Остановить</button> : <button className="uwb-button uwb-button--primary" onClick={start}><Play size={16}/>Подключить</button>}</div>{connectionError && <p className="uwb-notice uwb-notice--error">{connectionError}</p>}<div className="uwb-setting-fields">{([['tagHeight', 'Высота метки, м', 0, 100], ['signalSeconds', 'Нет сигнала, секунд', 3, 3600], ['stillSeconds', 'Неподвижность, секунд', 10, 86400]] as const).filter(([field])=>!spatial || field!=='tagHeight').map(([field, title, min, max]) => <label key={field}>{title}<input type="number" min={min} max={max} step={field === 'tagHeight' ? '.1' : '1'} value={layout[field]} onChange={e => { const n = e.target.valueAsNumber; if (Number.isFinite(n) && n >= min && n <= max)
         setLayout(l => ({ ...l, [field]: n })); }}/></label>)}</div><div className="uwb-file-actions"><button onClick={() => fileSample.current?.click()}><Upload size={16}/>Проверить JSON расстояний</button><input hidden ref={fileSample} type="file" accept=".json,application/json" onChange={e => { void importSample(e.target.files?.[0]); e.target.value = ''; }}/></div><p className="uwb-caption">{spatial ? 'Высота метки Y вычисляется по дальностям. До сохранения на складе изменения видны только в этом браузере.' : survey ? 'Исходная расстановка загружается с сервера. Изменения здесь сохраняются в этом браузере. Высоты отсчитываются от общей плоскости антенн.' : 'Расстановка сохраняется в этом браузере для выбранного склада, помещения и этажа.'} Маршрут, время пребывания и события хранятся только в текущем сеансе. {!localFeed && !builtinUwb && 'HTTPS-странице может понадобиться разрешение браузера на локальную сеть; если доступ запрещён, используйте JSON для проверки и настройте доверенный HTTPS-мост.'}</p></section>}
         <div className="uwb-map-tabs">
-          {spatial && <button aria-pressed={volume} disabled={!layout.anchors.length}
+          {spatial && <button aria-pressed={volume} disabled={needsY || !layout.anchors.length}
               onClick={()=>{setShowSpace(true);setPlacing(false);}}>3D · Сферы</button>}
           {([['trajectory', 'Маршрут', Route], ['heat', 'Время пребывания', Flame], ['both', 'Вместе', MapPinned]] as const).map(([value, title, Icon]) => <button key={value} aria-pressed={!volume && layer === value} onClick={() => {setShowSpace(false);setLayer(value);}}><Icon size={15}/>{title}</button>)}<label><input type="checkbox" checked={circles} onChange={e => setCircles(e.target.checked)}/>{volume?'Сферы':spatial?'Сечения на высоте метки':'Радиусы'}</label></div>
         {volume && <>

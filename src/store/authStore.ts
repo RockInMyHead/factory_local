@@ -1,7 +1,10 @@
 import type { ProductStatus } from '@/lib/product';
 import { create } from 'zustand';
 
-const TOKEN_KEY = 'warehouse_auth_token';
+// Cookie scope ignores ports. A dedicated XYZ station must not overwrite
+// the login of the planar station running on the same host.
+const TOKEN_KEY = import.meta.env.VITE_SCLAD_SPATIAL_ONLY === 'true'
+  ? 'warehouse_xyz_auth_token' : 'warehouse_auth_token';
 const AUTH_COOKIE_MAX_AGE_SECONDS = 10 * 365 * 24 * 60 * 60;
 const AUTH_HYDRATE_TIMEOUT_MS = 8000;
 

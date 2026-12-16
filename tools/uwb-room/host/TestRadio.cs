@@ -63,6 +63,13 @@ internal static class TestRadio
         {
             Check(Pairing.Resolve(folder) == null, "unpaired");
             Check(new Feed(null).Snapshot(0).Contains("\"status\":\"unpaired\""), "demo available without pairing");
+#if SPATIAL
+            var spatial = new Feed(Device);
+            Check(spatial.Snapshot(0).Contains("\"transport\":\"off\""), "no automatic reader on XYZ launch");
+            Check(spatial.Snapshot(0).Contains("\"wifiQueries\":0"), "no XYZ datagrams at startup");
+            Check(spatial.Snapshot(0).Contains("\"usbConnected\":false"), "no XYZ serial port at startup");
+            spatial.Close();
+#endif
             File.WriteAllText(first, new string('a', 64));
             Check(Pairing.Resolve(folder) == Device, "legacy file");
             File.WriteAllText(identity, @"..\secret");

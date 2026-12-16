@@ -1,3 +1,4 @@
+param([switch]$Spatial)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $compiler = Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
@@ -29,6 +30,14 @@ try {
     $graphics.Dispose()
     $bitmap.Dispose()
 }
-& $compiler /nologo /target:winexe /codepage:65001 /optimize+ /platform:anycpu /warn:4 /warnaserror+ "/win32icon:$file" "/out:$root\UwbRoom.exe" /r:System.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll "$PSScriptRoot\Host.cs" "$PSScriptRoot\Radio.cs"
+$output = Join-Path $root 'UwbRoom.exe'
+$options = @()
+if ($Spatial) {
+    & node.exe "$root\spatial\build.cjs"
+    if ($LASTEXITCODE -ne 0) { throw 'XYZ web build failed.' }
+    $output = Join-Path $root 'dist-xyz\UwbRoomXYZ.exe'
+    $options = @('/define:SPATIAL')
+}
+& $compiler @options /nologo /target:winexe /codepage:65001 /optimize+ /platform:anycpu /warn:4 /warnaserror+ "/win32icon:$file" "/out:$output" /r:System.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll "$PSScriptRoot\Host.cs" "$PSScriptRoot\Radio.cs"
 if ($LASTEXITCODE -ne 0) { throw 'C# compile failed.' }
-Get-Item -LiteralPath "$root\UwbRoom.exe" | Select-Object Name, Length, LastWriteTime
+Get-Item -LiteralPath $output | Select-Object Name, Length, LastWriteTime

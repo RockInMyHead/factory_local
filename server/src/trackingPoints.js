@@ -26,7 +26,8 @@ function serializeTrackingPoint(row) {
   };
 }
 
-export function installTrackingPoints(app, { db, authMiddleware, requirePermission, trackingWindowHours }) {
+export function installTrackingPoints(app, { db, authMiddleware, requirePermission, trackingWindowHours, requireHeight=false, planarOnly=false }) {
+  if (requireHeight && planarOnly) throw new Error('Choose a single receiver profile');
   // A pre-migration SQLite database can be opened with schema changes disabled.
   // Keep the original X/Z insert valid in that case, without discarding height.
   const hasHeight = db.prepare("PRAGMA table_info('employee_tracking_points')").all().some(c => c.name === 'y');
@@ -35,6 +36,8 @@ export function installTrackingPoints(app, { db, authMiddleware, requirePermissi
     const z = Number(req.body?.z);
     if (!Number.isFinite(x) || !Number.isFinite(z)) return res.status(400).json({ error: 'Нужны координаты x и z' });
     const y = req.body?.y ?? null;
+    if (planarOnly && y !== null) return res.status(400).json({ error: 'Для координат с высотой y используйте приёмник XYZ.' });
+    if (requireHeight && y === null) return res.status(400).json({ error: 'Приёмнику XYZ нужна высота y в метрах.' });
     if (y !== null && !Number.isFinite(y)) return res.status(400).json({ error: 'Координата y должна быть числом в метрах' });
     if (y !== null && !hasHeight) return res.status(503).json({ error: 'Требуется миграция базы для записи высоты' });
     const trackerId = String(req.body?.trackerId || '').trim().slice(0, 80);

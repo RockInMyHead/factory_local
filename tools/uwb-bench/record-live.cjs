@@ -4,7 +4,7 @@ const path=require('node:path');
 const net=require('node:net');
 const {setTimeout:sleep}=require('node:timers/promises');
 const {request,login,cfg}=require('./api.cjs');
-const {addr}=require('./lab.cjs');
+const {addr,xyzOnly,xzOnly,localPlanKey}=require('./lab.cjs');
 const {resolveSurvey,positionBatch,apiStats}=require('./bench-fix.cjs');
 const {verify}=require('./verify-live.cjs');
 const {coordinates,matches,csvHeader,csvRow}=require('./record-fields.cjs');
@@ -38,10 +38,10 @@ async function checkRun(token,summary,rows) {
 }
 
 async function run(seconds) {
-  if(addr!=='http://127.0.0.1:3101') throw Error('Expected the local test server');
+  if(addr!==(xyzOnly?'http://127.0.0.1:3102':'http://127.0.0.1:3101')) throw Error('Expected the local test server');
   await new Promise((ok,fail)=>{
     lock.once('error',fail);
-    lock.listen('\\\\.\\pipe\\OpenFactoryUwbRecorder'+local.companyId+'-'+local.tagId,ok);
+    lock.listen('\\\\.\\pipe\\OpenFactoryUwbRecorder'+(xyzOnly?'XYZ':'')+local.companyId+'-'+local.tagId,ok);
   });
   const health=await request('health');
   if(health.status!=='ok' || health.service!=='smartspace-api' ||
@@ -51,9 +51,11 @@ async function run(seconds) {
       user.login!=='uwb-usb' || !user.permissions?.includes('view_warehouse')) {
     throw Error('Device login is not assigned to the physical test warehouse');
   }
-  const {stand,anchors,planKey}=await resolveSurvey(local,process.env.UWB_PLAN_KEY,
+  const {stand,anchors,planKey}=await resolveSurvey(local,localPlanKey(local.tagId),
     ()=>request('warehouse/state',token));
   const spatial=stand.mode==='xyz';
+  if (xzOnly && stand.mode==='xyz') throw Error('Use a planar survey for the X/Z receiver');
+  if (xyzOnly && stand.mode!=='xyz') throw Error('Use a spatial survey for the XYZ receiver');
   if (planKey) console.log('XYZ plan',planKey,'loaded. Restart after any change to the survey.');
   const previous=(await request('tracking/current',token)).employees.find(p=>p.trackerId===trackerId);
   const summary={start:iso(),trackerId,companyId:user.companyId,previousId:previous?.id??null,

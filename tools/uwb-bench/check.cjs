@@ -3,7 +3,7 @@ const fs=require('node:fs');
 const path=require('node:path');
 const {setTimeout:sleep}=require('node:timers/promises');
 const {request,login,cfg}=require('./api.cjs');
-const {addr,Client,host,port}=require('./lab.cjs');
+const {addr,Client,host,port,xyzOnly}=require('./lab.cjs');
 const post='tracking/positions';
 const progress={};
 async function run(){
@@ -23,6 +23,8 @@ async function run(){
  assert.equal(lines.length,100);
  const expected=lines.map(row=>JSON.parse(row));
  assert.deepEqual(expected[0],{trackerId:'board-15',x:3,z:4,source:'tracker'});
+ // Exercise both zero and non-zero measured heights in the isolated demo tenant.
+ if(xyzOnly) expected.forEach((v,i)=>{v.y=(i%21)/10; lines[i]=JSON.stringify(v);});
  await request(post,null,lines[0],401);
  const testLogin=()=>login('uwb-test',cfg.test);
  const prev=await testLogin();
@@ -35,6 +37,7 @@ async function run(){
  const previous=(await request('tracking/current',token)).employees;
  await request(post,token,{tag_id:15,anchor_id:21,distance_m:1.62,measurement_age_ms:5,sequence:1,uptime_ms:1000},400);
  await request(post,token,{trackerId:'board-15',x:1},400);
+ if (xyzOnly) await request(post,token,{trackerId:'board-15',x:1,z:2},400);
  assert.deepEqual((await request('tracking/current',token)).employees,previous);
  progress.negative='401 unauthenticated, 401 previous session, 400 range-only and missing Z';
  progress.initial=previous.length;
@@ -42,6 +45,7 @@ async function run(){
  const verify=(r,i)=>{
   const p=expected[i];
   for(const key of ['trackerId','x','z','source']) assert.equal(r[key],p[key],key+' at '+i);
+  if (xyzOnly) assert.equal(r.y,p.y,'height at '+i);
   assert.equal(r.companyId,user.companyId);
   assert.equal(r.userId,null);
  };
@@ -83,7 +87,7 @@ async function run(){
  const total=cells.reduce((v,r)=>v+r.value,0);
  assert.equal(total,points.length);
  const {state:uwbState}=await request('uwb/ranges',token);
- Object.assign(progress,{current:employees.map(({trackerId,id,x,z})=>({trackerId,id,x,z})),history:points.length,
+ Object.assign(progress,{current:employees.map(({trackerId,id,x,y,z})=>({trackerId,id,x,y,z})),history:points.length,
     heatmapCells:cells.length,heatmapTotal:total,stand:standAfter.employees.length,uwbState});
  const db=new Client({host,port,user:'sclad',database:'sclad',password:cfg.postgres,connectionTimeoutMillis:3000});
  await db.connect();

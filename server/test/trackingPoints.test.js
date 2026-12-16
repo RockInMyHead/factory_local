@@ -24,7 +24,7 @@ function oldDatabase(t) {
   return db;
 }
 
-function routes(db) {
+function routes(db, requireHeight=false, planarOnly=false) {
   const handlers = {};
   const auth = () => {};
   const register = (path, middleware, permission, handle) => {
@@ -33,7 +33,7 @@ function routes(db) {
     handlers[path] = handle;
   };
   installTrackingPoints({ get: register, post: register }, {
-    db, authMiddleware: auth, requirePermission: p => p, trackingWindowHours: () => 12,
+    db, requireHeight, planarOnly, authMiddleware: auth, requirePermission: p => p, trackingWindowHours: () => 12,
   });
   return (endpoint, body = {}, status = 200) => {
     const req = { body, query: {}, user: { companyId: 1, sub: 101, role: 'employee' } };
@@ -49,6 +49,27 @@ function routes(db) {
 }
 
 const point = { trackerId: 'board-15', x: -1.5, z: 2.75 };
+
+test('dedicated X/Z station never silently drops height', t => {
+  const db = oldDatabase(t);
+  ensureTrackingHeight(db);
+  assert.throws(() => routes(db,true,true), /single receiver/);
+  const request = routes(db,false,true);
+  request('positions',{...point,y:0},400);
+  request('positions',{...point,y:1.75},400);
+  assert.equal('y' in request('positions',point,201).point,false);
+  assert.equal(request('history').points.length,2);
+});
+
+test('dedicated spatial station rejects missing height but permits an antenna on the floor', t => {
+  const db = oldDatabase(t);
+  ensureTrackingHeight(db);
+  const request = routes(db,true);
+  request('positions',point,400);
+  request('positions',{...point,y:null},400);
+  assert.equal(request('positions',{...point,y:0},201).point.y,0);
+  assert.equal(request('current').employees[0].y,0);
+});
 
 test('height migration preserves planar history and distinguishes zero from an unknown Y', t => {
   const db = oldDatabase(t);

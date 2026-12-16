@@ -354,7 +354,7 @@ function normalizeUwbSurvey(raw: Warehouse2DPlan['uwbSurvey']): Warehouse2DPlan[
   const anchors: typeof raw.anchors = [];
   for (const a of raw.anchors) {
     if (!a || !Number.isInteger(a.id) || a.id < 0 || a.id > 44 || ids.has(a.id) ||
-        !coordinate(a.x) || !coordinate(a.z) || !height(a.height)) return;
+        !coordinate(a.x) || !coordinate(a.z) || (!height(a.height) && !(raw.mode === 'xyz' && a.height === null))) return;
     ids.add(a.id);
     anchors.push({ id: a.id, x: a.x, z: a.z, height: a.height });
   }
