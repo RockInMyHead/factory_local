@@ -25,7 +25,7 @@ export function dropBoxOnPallet(
     if (typeof palletId === 'string') {
       if (useWarehouseStore.getState().moveBoxToPallet(boxId, palletId, saveUndo)) toast.success('Коробка перемещена на палету');
       else toast.error('Коробка не помещается на эту палету или палета недоступна');
-      return;
+      return true;
     }
     object = object.parent ?? undefined;
   }

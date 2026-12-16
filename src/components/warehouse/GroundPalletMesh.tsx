@@ -120,10 +120,18 @@ export const GroundPalletMesh = ({ pallet, boxes, shadowsEnabled = false }: Grou
       <PalletModel width={w} depth={d} height={h} damaged={pallet.condition === 'damaged'} selected={isSelected} focusMode={mutedByFocus} shadowsEnabled={shadowsEnabled} />
 
       {layoutPalletBoxes(palletBoxes, w, d, h).map(({ box, position, width, height, depth }) => {
+        const rotation = pallet.rotation ?? 0;
+        const [boxX, , boxZ] = position;
+        const center: [number, number] = [
+          x + boxX * Math.cos(rotation) + boxZ * Math.sin(rotation),
+          z - boxX * Math.sin(rotation) + boxZ * Math.cos(rotation),
+        ];
         return (
-          <mesh
+          <DraggablePalletBox
             key={box.id}
-            onPointerDown={(event) => { if (selectedTool === 'move') event.stopPropagation(); }}
+            box={box}
+            center={center}
+            enabled={canEditWarehouse && selectedTool === 'move'}
             onClick={(event) => {
               if (selectedTool === 'delete') return;
               event.stopPropagation();
@@ -137,7 +145,7 @@ export const GroundPalletMesh = ({ pallet, boxes, shadowsEnabled = false }: Grou
           >
             <boxGeometry args={[width, height, depth]} />
             <meshStandardMaterial color={palletFocusMode ? '#cbd5e1' : box.condition === 'damaged' ? '#991b1b' : box.color} roughness={palletFocusMode ? 0.92 : 0.8} metalness={palletFocusMode ? 0 : 0.08} />
-          </mesh>
+          </DraggablePalletBox>
         );
       })}
 
@@ -173,3 +181,16 @@ export const GroundPalletMesh = ({ pallet, boxes, shadowsEnabled = false }: Grou
     </group>
   </>);
 };
+
+function DraggablePalletBox({ box, center, enabled, children, onClick, ...mesh }: import('@react-three/fiber').ThreeElements['mesh'] & {
+  box: import('@/store/warehouseStore').Box;
+  center: [number, number];
+  enabled: boolean;
+}) {
+  const drag = useGroundObjectDrag({ id: box.id, kind: 'box', position: center,
+    width: box.sizeW, depth: box.sizeD, rotation: box.rotation ?? 0, enabled, detachOnDrop: true });
+  return <mesh {...mesh} onPointerDown={drag.onPointerDown} onPointerMove={drag.onPointerMove} onPointerUp={drag.onPointerUp}
+    onClick={event => { if (!drag.suppressClickRef.current) onClick?.(event); }}>
+    {children}
+  </mesh>;
+}

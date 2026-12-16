@@ -32,6 +32,20 @@ describe('QA report regressions', () => {
   });
   afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
+  it('unpacks a box and then repacks the same stock without creating a new item', () => {
+    const box = { id: 'source', name: 'Коробка', shelfId: null, shelfLevel: 0, position: 0,
+      groundPosition: [2, 2] as [number, number], sizeW: 1, sizeD: 1, sizeH: 1, color: '', parentPalletId: null };
+    const item: WarehouseItem = { id: 'stock', name: 'Гайка', color: '', description: '', sizeW: .1, sizeD: .1,
+      sizeH: .1, weightKg: 0, quantity: 10, palletId: null, boxId: 'source', layer: 0, position: 0 };
+    useWarehouseStore.setState({ boxes: [box, { ...box, id: 'target' }], items: [item] });
+    const { unpackBox, moveItemToBox } = useWarehouseStore.getState();
+    expect(unpackBox('source')).toBe(true);
+    expect(useWarehouseStore.getState().boxes.map(row => row.id)).toEqual(['target']);
+    expect(useWarehouseStore.getState().items).toEqual([expect.objectContaining({ id: 'stock', quantity: 10, boxId: null, groundPosition: null })]);
+    expect(moveItemToBox('stock', 'target')).toBe(true);
+    expect(useWarehouseStore.getState().items).toEqual([expect.objectContaining({ id: 'stock', quantity: 10, boxId: 'target' })]);
+  });
+
   it('adds one named item inside a floor pallet through the actual dialog', () => {
     useWarehouseStore.getState().openAddItemDialog('qa-floor');
     render(<MemoryRouter><AddItemQrDialog /></MemoryRouter>);

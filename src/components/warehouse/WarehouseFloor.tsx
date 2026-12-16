@@ -266,6 +266,15 @@ export const WarehouseFloor = ({ receiveShadows = false, surfaceBounds }: Wareho
       } else {
         toast.error('Место занято другим объектом');
       }
+    } else if (selectedTool === 'move' && canEditWarehouse && useWarehouseStore.getState().selectedObjectType === 'box') {
+      const state = useWarehouseStore.getState();
+      const box = state.boxes.find(row => row.id === state.selectedItemId);
+      if (!box || placementHitsWall([x, z], box.sizeW, box.sizeD) ||
+          state.moveSelectedObjectToPosition([x, z], true) !== 'ok') {
+        toast.error('Не удалось поставить коробку в это место');
+        return;
+      }
+      toast.success('Коробка перемещена');
     } else if (selectedTool === 'select' || selectedTool === 'move' || selectedTool === 'rotate') {
       resetShelfContentClick();
       selectItem(null);

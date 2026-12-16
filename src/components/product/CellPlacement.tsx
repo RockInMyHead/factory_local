@@ -50,7 +50,8 @@ export function CellPlacement() {
         Добавить товар сюда
       </Button>
     );
-  if (type !== "item" || !selected) return null;
+  if ((type !== "item" && type !== "box") || !selected) return null;
+  const isBox = type === "box";
   return (
     <div className="my-3">
       <Button className={moving ? "min-h-11 rounded-xl border-[#d5e2f2] bg-white px-5 font-['Inter'] text-sm font-bold text-[#356fae] hover:bg-[#edf4fd]" : primaryAction} variant={moving ? "outline" : "default"} onClick={() => setMoving(!moving)}>
@@ -115,13 +116,13 @@ export function CellPlacement() {
           </label>
           <Button className={`${primaryAction} mt-1 w-full`}
             onClick={() => {
-              if (
-                useWarehouseStore
-                  .getState()
-                  .moveItemToShelf(selected, s.id, level, slot)
-              ) {
+              const store = useWarehouseStore.getState();
+              const moved = isBox
+                ? store.moveBoxToShelf(selected, s.id, level, slot)
+                : store.moveItemToShelf(selected, s.id, level, slot);
+              if (moved) {
                 setMoving(false);
-                toast.success("Товар перемещён");
+                toast.success(isBox ? "Коробка перемещена" : "Товар перемещён");
               } else toast.error("Недостаточно места в выбранной ячейке");
             }}
           >
