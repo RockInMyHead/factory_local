@@ -3,6 +3,6 @@
   "private": true,
   "type": "commonjs",
   "scripts": {
-    "test": "node --test test/geometry.test.cjs test/ranges.test.cjs test/demo.test.cjs"
+    "test": "node --test test/*.test.cjs test/*.test.mjs"
   }
 }

@@ -5,7 +5,7 @@ const net=require('node:net');
 const {setTimeout:sleep}=require('node:timers/promises');
 const {request,login,cfg}=require('./api.cjs');
 const {addr}=require('./lab.cjs');
-const {anchorLayout,position}=require('./bench-fix.cjs');
+const {anchorLayout,positionBatch,apiStats}=require('./bench-fix.cjs');
 const {verify}=require('./verify-live.cjs');
 const stand=require('./private/uwb.json');
 const anchors=anchorLayout(stand);
@@ -18,7 +18,7 @@ process.on('SIGTERM',()=>{stopping=true;});
 
 function matches(point, ref) {
   return point && point.companyId===stand.companyId && point.userId===null &&
-    point.trackerId===trackerId && point.source==='tracker' &&
+    point.trackerId===trackerId && point.source===ref.source &&
     point.x===ref.x && point.z===ref.z && point.id===ref.id;
 }
 
@@ -59,52 +59,71 @@ async function run(seconds) {
   }
   const previous=(await request('tracking/current',token)).employees.find(p=>p.trackerId===trackerId);
   const summary={start:iso(),trackerId,companyId:user.companyId,previousId:previous?.id??null,
-    input:'signed Wi-Fi UDP',anchors,slots:0,frames:0,skips:{},posted201:0};
+    input:'signed Wi-Fi UDP',anchors,slots:0,frames:0,sweeps:0,fixes:0,skips:{},posted201:0,
+    recovered:0,approximate:0,within20cm:0};
   const dir=path.join(__dirname,'measurements');
   fs.mkdirSync(dir,{recursive:true});
   const file=path.join(dir,trackerId+'-'+summary.start.replace(/[:.]/g,'-'));
   fs.writeFileSync(file+'.csv',
-    'sent_utc,received_utc,server_id,tracker_id,http_status,post_ms,x_m,z_m,rms_m,boot,seq21,seq22,seq23,seq24,m21,m22,m23,m24,age21_ms,age22_ms,age23_ms,age24_ms\n',
+    'sent_utc,received_utc,server_id,tracker_id,http_status,post_ms,x_m,z_m,rms_m,boot,seq21,seq22,seq23,seq24,m21,m22,m23,m24,age21_ms,age22_ms,age23_ms,age24_ms,excluded_anchor,source,consistency_m,local_bias_m,innovation_m,max_residual_m\n',
     {flag:'wx'});
   const start=performance.now(),rows=[];
   let next=start,cursor,lastId=previous?.id||0;
   console.log('Recording',trackerId,'from signed Wi-Fi frames. Ctrl+C to stop.',file+'.csv');
   try {
     while(!stopping && performance.now()-start<seconds*1000) {
-      summary.slots++;
-      let sample,fix;
-      // The radio cache refreshes every 350 ms. Wait for the next new
-      // set inside this second instead of losing a full interval on a repeat.
-      for (;;) {
-        sample=await request('uwb/ranges',token);
-        summary.frames++;
-        fix=position(sample,stand,anchors,cursor);
-        if(!fix.skip || stopping || performance.now()+220>=next+950) break;
-        await sleep(220);
+      const readAt=performance.now();
+      const sample=await request('uwb/ranges',token);
+      summary.frames++;
+      if(sample.stats) {
+        summary.apiStatsEnd=apiStats(sample.stats);
+        summary.apiStatsStart??=summary.apiStatsEnd;
       }
+      const batch=positionBatch(sample,stand,anchors,cursor);
       if(stopping) break;
+      cursor=batch.cursor;
+      summary.sweeps+=batch.sweeps.length;
+      for(const {fix} of batch.sweeps){
+        if(fix.skip)continue;
+        const motion=fix.cursor.motion;
+        summary.fixes++;
+        if(motion.approximate)summary.approximate++;
+        if(motion.geometryAdjusted)summary.recovered++;
+        if(motion.maxResidual<=.20)summary.within20cm++;
+      }
+      // Only the newest newly consumed sweep is eligible for this write.
+      // An older buffered frame must retain its own receive time.
+      const last=batch.sweeps.at(-1), fix=last?.fix??batch.current;
       if(fix.skip) {
         summary.skips[fix.skip]=(summary.skips[fix.skip]||0)+1;
-      } else {
-        // Never re-send a timed-out POST. The server appends every request.
-        const sent=iso(), t=performance.now();
-        const {point}=await request('tracking/positions',token,fix.payload,201);
-        const ms=Math.round((performance.now()-t)*10)/10;
-        if(!Number.isSafeInteger(point?.id) || point.id<=lastId ||
-            !matches(point,{...fix.payload,id:point.id})) throw Error('POST response differs from the sent position');
-        cursor=fix.cursor;lastId=point.id;
-        if(Number.isFinite(seconds)) rows.push({id:lastId,x:point.x,z:point.z,ms});
-        summary.posted201++;
-        const received=new Date(sample.frame.received_at*1000).toISOString();
-        fs.appendFileSync(file+'.csv',[sent,received,lastId,trackerId,201,ms,point.x,point.z,
-          fix.rms,cursor.boot,...cursor.seqs,...fix.metres,...fix.ages].join(',')+'\n');
-        if(summary.posted201===1 || summary.posted201%10===0)
-          console.log('HTTP 201',summary.posted201,'id',point.id,'X',point.x,'Z',point.z,'ms',ms);
       }
-      // One position per time slot. Never replay a backlog after delays.
-      next+=1000;
-      if(next<=performance.now()) next=performance.now()+1000;
-      await sleep(Math.max(0,next-performance.now()));
+      // Process the complete stream before reducing the database write rate.
+      // Never post a held point or send a backlog when the PC resumes.
+      if(performance.now()>=next && (!fix.skip || performance.now()>=next+950)) {
+        summary.slots++;
+        next=performance.now()+1000;
+        if(!fix.skip) {
+          // Never re-send a timed-out POST. The server appends every request.
+          const sent=iso(), t=performance.now();
+          const {point}=await request('tracking/positions',token,fix.payload,201);
+          const ms=Math.round((performance.now()-t)*10)/10;
+          if(!Number.isSafeInteger(point?.id) || point.id<=lastId ||
+              !matches(point,{...fix.payload,id:point.id})) throw Error('POST response differs from the sent position');
+          lastId=point.id;
+          if(Number.isFinite(seconds)) rows.push({id:lastId,x:point.x,z:point.z,source:point.source,ms});
+          summary.posted201++;
+          const received=new Date(last.frame.received_at*1000).toISOString();
+          fs.appendFileSync(file+'.csv',[sent,received,lastId,trackerId,201,ms,point.x,point.z,
+            fix.rms,cursor.boot,...cursor.seqs,...fix.metres,...fix.ages,cursor.motion.excludedAnchor ?? '',
+            point.source,cursor.motion.consistency,cursor.motion.localBias,cursor.motion.innovation,
+            cursor.motion.maxResidual].join(',')+'\n');
+          if(summary.posted201===1 || summary.posted201%10===0)
+            console.log('HTTP 201',summary.posted201,'id',point.id,'X',point.x,'Z',point.z,'ms',ms);
+        }
+      }
+      const now=performance.now();
+      const wake=next>now ? Math.min(next,readAt+110) : readAt+110;
+      await sleep(Math.max(10,wake-now));
     }
     summary.end=iso();
     if(rows.length) await checkRun(token,summary,rows);

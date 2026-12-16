@@ -269,7 +269,7 @@ internal sealed class LocalLan
 // reply must neither renew the cached ranges nor erase the last signed peer.
 internal sealed class RadioSchedule
 {
-    internal const int PollMs = 300, DiscoveryMs = 3000, FastRetryMs = 30000;
+    internal const int ActiveMs = 100, PollMs = 300, DiscoveryMs = 3000, FastRetryMs = 30000;
     IPAddress peer;
     long verifiedAt, nextUsb, nextFile, nextBroadcast, nextPeer;
     int roundRobin;
@@ -280,6 +280,24 @@ internal sealed class RadioSchedule
         peer = source;
         verifiedAt = now;
         preferPeer = true;
+    }
+
+    // Keep polling a recently signed peer through brief losses. Never use
+    // the fast schedule for broadcasts, hints or an expired connection.
+    bool Active(long start, IPAddress destination)
+    {
+        return peer != null && peer.Equals(destination) && start - verifiedAt < Feed.TimeoutMs;
+    }
+
+    internal int Interval(long start, IPAddress destination)
+    {
+        // A successful discovery is followed by a direct query to the peer.
+        return (peer != null && verifiedAt >= start) || Active(start, destination) ? ActiveMs : PollMs;
+    }
+
+    internal int ReplyTimeout(long start, IPAddress destination)
+    {
+        return Active(start, destination) ? ActiveMs : 240;
     }
 
     static IPAddress Hint(List<LocalLan> networks, string text)
@@ -359,7 +377,7 @@ internal sealed class Radio
         prefix = Path.Combine(Pairing.Folder, device);
     }
 
-    void Ask(LocalLan lan, IPAddress destination)
+    void Ask(LocalLan lan, IPAddress destination, int timeoutMs)
     {
         if (feed.RadioOff) return;
         try
@@ -375,24 +393,28 @@ internal sealed class Radio
                 socket.SendTo(query, new IPEndPoint(destination, RadioPacket.Port));
                 var elapsed = Stopwatch.StartNew();
                 feed.QuerySent(broadcast);
-                while (!feed.RadioOff && elapsed.ElapsedMilliseconds < 240)
+                while (!feed.RadioOff)
                 {
-                    if (!socket.Poll(40000, SelectMode.SelectRead)) continue;
+                    long remaining = timeoutMs - elapsed.ElapsedMilliseconds;
+                    if (remaining <= 0) break;
+                    if (!socket.Poll((int)Math.Min(remaining, 40) * 1000, SelectMode.SelectRead)) continue;
                     EndPoint remote = new IPEndPoint(IPAddress.Any, 0);
                     int count = socket.ReceiveFrom(buffer, ref remote);
                     var source = (IPEndPoint)remote;
                     if (source.Port != RadioPacket.Port || !lan.Peer(source.Address) ||
-                        (!broadcast && !destination.Equals(source.Address))) continue;
+                        (!broadcast && !destination.Equals(source.Address))) { feed.InvalidReply(); continue; }
                     var reply = RadioPacket.Verify(key, device, nonce, buffer, count);
-                    if (reply == null) continue;
+                    if (reply == null) { feed.InvalidReply(); continue; }
+                    long rtt = elapsed.ElapsedMilliseconds;
                     long now = feed.Now;
                     schedule.Verified(source.Address, now);
-                    feed.Receive(reply, source.Address, now - elapsed.ElapsedMilliseconds / 2);
+                    feed.Receive(reply, source.Address, now - rtt / 2, rtt);
                     return;
                 }
+                if (!feed.RadioOff) feed.QueryTimedOut();
             }
         }
-        catch (SocketException) { }
+        catch (SocketException) { feed.SocketError(); }
     }
 
     internal void Forget()
@@ -426,11 +448,11 @@ internal sealed class Radio
             foreach (var lan in networks)
             {
                 if (!lan.CanSend(destination)) continue;
-                Ask(lan, destination);
+                Ask(lan, destination, schedule.ReplyTimeout(start, destination));
                 break;
             }
         }
-        long deadline = start + RadioSchedule.PollMs;
+        long deadline = start + schedule.Interval(start, destination);
         return (int)Math.Max(1L, deadline - feed.Now);
     }
 }

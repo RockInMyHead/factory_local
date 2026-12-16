@@ -3,16 +3,63 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const {setTimeout: sleep} = require('node:timers/promises');
-const {login, request, cfg} = require('./api.cjs');
-const {anchorLayout,position} = require('./bench-fix.cjs');
+const {anchorLayout,positionBatch,apiStats} = require('./bench-fix.cjs');
 const net = require('node:net');
-const lock = net.createServer(s=>s.destroy());
-const stand = require('./private/uwb.json');
-const anchors = anchorLayout(stand);
-const duration = Number(process.argv[2] || 180);
-if (!Number.isInteger(duration) || duration<1 || duration>3600) throw Error('Expected 1..3600 seconds');
 
-async function trace(){
+function frameFields(f,fix) {
+  const entry={boot:f.boot,at:Math.round(f.received_at*1000),
+    // Keep the original column order. Missing optional fields become null.
+    ranges:f.ranges.map(v=>[v.anchor_id,v.seq,v.m,v.age_ms,v.raw_m,v.rx,v.fp,v.q])};
+  if(fix.skip) entry.skip=fix.skip;
+  else {
+    const {motion}=fix.cursor;
+    entry.fix={x:fix.payload.x,z:fix.payload.z,rms:fix.rms,t:Math.round(motion.at)};
+    if(motion.excludedAnchor != null) entry.fix.excludedAnchor=motion.excludedAnchor;
+    else if(motion.trust) entry.fix.trust=Object.fromEntries(
+      [21,22,23,24].map((id,i)=>[id,motion.trust[i]]));
+    entry.fix.radioShiftM=motion.radioShift;
+    entry.fix.maxResidualM=motion.maxResidual;
+    entry.fix.approximate=motion.approximate;
+    if(motion.localBias != null) entry.fix.geometry={
+      recovered:!!motion.geometryAdjusted,
+      approximate:true,consistencyM:motion.consistency,localBiasM:motion.localBias,innovationM:motion.innovation
+    };
+  }
+  return entry;
+}
+
+function apiTrace(snapshot,stand,anchors,previous,now=Date.now()) {
+  const {sweeps,current,cursor}=positionBatch(snapshot,stand,anchors,previous,now);
+  const f=snapshot.frame;
+  const row={api:snapshot.state,apiStats:apiStats(snapshot.stats),
+    sweeps:sweeps.map(s=>({t:s.t,...frameFields(s.frame,s.fix)}))};
+  // Keep the legacy head separate: an empty or partial UDP reply can
+  // follow several complete sweeps in a single GET.
+  if(f?.tag_id===stand.tagId && Array.isArray(f.ranges) && f.ranges.every(Boolean))
+    Object.assign(row,frameFields(f,current));
+  else row.skip=current.skip;
+  return {row,cursor};
+}
+
+const hostCounters=['wifiQueries','wifiReplies','wifiTimeouts','wifiInvalid','wifiSocketErrors',
+  'wifiEmpty','wifiRepeated','wifiSkipped','wifiPartialFresh','wifiFullFresh','wifiBroadcasts'];
+function hostTrace(o,stand,run,after,start) {
+  const row={host:o.link,run:o.run,reply:o.wifiLastReply,wifiBoot:o.wifiBoot,
+    queries:o.wifiQueries,replies:o.wifiReplies,broadcasts:o.wifiBroadcasts};
+  for(const k of [...hostCounters,'wifiLastFullAt','wifiFreshMask','wifiRttMs'])
+    if(Number.isFinite(o[k]) || o[k]===null) row[k]=o[k];
+  if(run && run!==o.run) return {row,run:o.run,after:0};
+  if(o.tag===stand.tagId)
+    row.samples=o.samples.filter(s=>s.t>=start && s.seq>after && s.link==='wifi');
+  return {row,run:o.run,after:o.seq};
+}
+
+async function trace(lock){
+  const duration = Number(process.argv[2] || 180);
+  if (!Number.isInteger(duration) || duration<1 || duration>3600) throw Error('Expected 1..3600 seconds');
+  const {login, request, cfg} = require('./api.cjs');
+  const stand = require('./private/uwb.json');
+  const anchors = anchorLayout(stand);
   // A second device login invalidates a running recorder's token.
   await new Promise((ok,fail)=>{
     lock.once('error',fail);
@@ -31,40 +78,28 @@ async function trace(){
     const r={ts:Date.now()};
     await Promise.all([
       request('uwb/ranges',token).then(o=>{
-        r.api=o.state;
-        const now=Date.now(), f=o.frame;
-        if(f && f.tag_id===stand.tagId){
-          r.boot=f.boot;
-          r.at=Math.round(f.received_at*1000);
-          r.ranges=f.ranges.map(v=>[v.anchor_id,v.seq,v.m,v.age_ms]);
-        }
-        const p=position(o,stand,anchors,cursor,now);
-        if(p.skip) r.skip=p.skip;
-        else {
-          cursor=p.cursor;
-          r.fix={x:p.payload.x,z:p.payload.z,rms:p.rms,t:Math.round(now-Math.max(...p.ages))};
-          ++fixes;
-        }
+        const result=apiTrace(o,stand,anchors,cursor);
+        Object.assign(r,result.row);
+        cursor=result.cursor;
+        fixes+=r.sweeps.filter(s=>s.fix).length;
       }).catch(()=>{r.api='error';}),
       fetch('http://127.0.0.1:8765/data?after='+after,{redirect:'error',signal:AbortSignal.timeout(900)})
         .then(res=>res.json()).then(o=>{
-          if(run && run!==o.run) {after=0;run=o.run;return;}
-          run=o.run;
-          r.host=o.link; r.run=run;
-          r.reply=o.wifiLastReply; r.wifiBoot=o.wifiBoot;
-          r.queries=o.wifiQueries; r.replies=o.wifiReplies; r.broadcasts=o.wifiBroadcasts;
-          if(o.tag===stand.tagId) {
-            r.samples=o.samples.filter(s=>s.t>=start && s.seq>after && s.link==='wifi');
-            rows+=r.samples.length;
-          }
-          after=o.seq;
+          const result=hostTrace(o,stand,run,after,start);
+          Object.assign(r,result.row);
+          run=result.run; after=result.after;
+          rows+=r.samples?.length??0;
         }).catch(()=>{r.host='error';})
     ]);
     r.lat=Date.now()-r.ts;
     fs.appendFileSync(log,JSON.stringify(r)+'\n');
-    await sleep(Math.max(10,250-r.lat));
+    await sleep(Math.max(10,110-r.lat));
   }
   console.log('Tag',stand.tagId,'samples',rows,'unique API fixes',fixes);
 }
-trace().catch(e=>{console.error(e.code==='EADDRINUSE'?'A recorder is already running.':e.message);process.exitCode=1;})
-  .finally(()=>{if(lock.listening)lock.close();});
+module.exports={apiTrace,hostTrace,hostCounters};
+if(require.main===module) {
+  const lock=net.createServer(s=>s.destroy());
+  trace(lock).catch(e=>{console.error(e.code==='EADDRINUSE'?'A recorder is already running.':e.message);process.exitCode=1;})
+    .finally(()=>{if(lock.listening)lock.close();});
+}

@@ -91,12 +91,17 @@ internal static class TestRadio
     {
         var networks = new List<LocalLan> { lan };
         var plan = new RadioSchedule();
+        Check(plan.Interval(0, source) == 300 && plan.ReplyTimeout(0, source) == 240, "no accelerated discovery");
         Check(plan.Next(0, networks, "localhost", source.ToString()).Equals(source), "initial manual IP");
         Check(plan.Next(300, networks, source.ToString(), null).Equals(source), "new USB hint");
         Check(plan.Next(600, networks, source.ToString(), source.ToString()).Equals(lan.Broadcast), "single broadcast");
         Check(plan.Next(900, networks, null, source.ToString()) == null, "hints alone are not verified");
         plan = new RadioSchedule();
         plan.Verified(source, 0);
+        Check(plan.Interval(0, lan.Broadcast) == 100 && plan.Interval(0, source) == 100 && plan.Interval(100, source) == 100 &&
+            plan.ReplyTimeout(100, source) == 100, "keep active cadence through an isolated loss");
+        Check(plan.Interval(100, lan.Broadcast) == 300 && plan.ReplyTimeout(100, lan.Broadcast) == 240 &&
+            plan.Interval(Feed.TimeoutMs, source) == 300, "no accelerated discovery or stale IP");
         int direct = 0, lastBroadcast = -3000;
         for (int t = RadioSchedule.PollMs; t <= 15900; t += RadioSchedule.PollMs)
         {
@@ -122,6 +127,77 @@ internal static class TestRadio
         for (int t = 48000; t < 51000; t += RadioSchedule.PollMs)
             if (plan.Next(t, networks, null, moved.ToString()) != null) ++sent;
         Check(sent == 2, "long outage backs off to one directed probe and one discovery per 3 s");
+    }
+
+    static void CheckCadence(IPAddress source)
+    {
+        var feed = new Feed(Device);
+        var plan = new RadioSchedule();
+        long start = feed.Now;
+        // 10 ideal 180 ms cycles, stored as the latest complete snapshot.
+        // A 100 ms reader sees repeats but must never emit a second point.
+        for (int tick = 0; tick < 1800; tick += plan.Interval(tick, source))
+        {
+            int cycle = tick / 180, age = tick % 180;
+            var rows = new string[4];
+            for (int i = 0; i < 4; ++i)
+                rows[i] = (4 * cycle + i + 1) + "," + (21 + i) + ",180,181,-780,-820,20," + (age + 30 * (3 - i));
+            plan.Verified(source, tick);
+            feed.QuerySent(false);
+            feed.Receive(Signed(String.Join(";", rows)), source, start + tick);
+        }
+        string json = feed.Snapshot(36);
+        Check(json.Contains("\"wifiReplies\":18,") && json.Contains("\"wifiRepeated\":8,") &&
+            json.Contains("\"wifiFullFresh\":10,") && json.Contains("\"seq\":40,\"now\"") &&
+            json.Split(new[] { "\"sweepId\":18," }, StringSplitOptions.None).Length == 5,
+            "100 ms polling consumes exactly 10 ideal cycles in 1.8 s");
+    }
+
+    static void CheckSweeps(IPAddress source)
+    {
+        var usb = new Feed(Device);
+        usb.State("connected", "COM7");
+        usb.Parse(Usb);
+        Check(!usb.Snapshot(0).Contains("\"sweepId\""), "legacy USB remains unnumbered");
+        usb.Parse(Usb + " sweep=4294967295");
+        usb.Parse(Usb + " sweep=0");
+        usb.Parse(Usb + " sweep=4294967296");
+        usb.Parse(Usb + " sweep=-1");
+        string json = usb.Snapshot(1);
+        Check(json.Contains("\"sweepId\":4294967295,") && json.Contains("\"sweepId\":0,") &&
+            usb.Snapshot(3).Contains("\"samples\":[]"), "USB accepts uint32 sweep IDs including zero only");
+
+        var feed = new Feed(Device);
+        const string retry = "4,21,334,335,-717,-730,98,1;1,22,182,183,-722,-740,30,156;" +
+            "2,23,135,135,-815,-829,10,75;3,24,349,349,-833,-834,16,30";
+        long start = feed.Now - 700;
+        var packet = Signed(retry);
+        feed.Receive(packet, source, start, 24);
+        json = feed.Snapshot(0);
+        Check(json.Contains("\"wifiFullFresh\":1,\"wifiFreshMask\":15,\"wifiLastFullAt\":" + (start - 156)) &&
+            json.Contains("\"wifiRttMs\":24") &&
+            json.Split(new[] { "\"sweepId\":1," }, StringSplitOptions.None).Length == 5 &&
+            json.IndexOf("\"id\":22") < json.IndexOf("\"id\":21"), "one complete signed reply in age order, retry of 21 last");
+        feed.Receive(packet, source, start + 100);
+        feed.Receive(Signed(""), source, start + 200);
+        Check(feed.Snapshot(4).Contains("\"samples\":[]") &&
+            feed.Snapshot(4).Contains("\"wifiEmpty\":1,\"wifiRepeated\":1"), "empty and repeated replies are distinct");
+        feed.Receive(Signed(retry.Replace("2,23,", "5,23,")), source, start + 300);
+        json = feed.Snapshot(4);
+        Check(json.Contains("\"wifiPartialFresh\":1,\"wifiFullFresh\":1,\"wifiFreshMask\":4") &&
+            json.Contains("\"id\":23") && json.Contains("\"sweepId\":4,") &&
+            feed.Snapshot(5).Contains("\"samples\":[]"), "only new anchor in a mixed reply");
+        feed.Receive(Signed(retry.Replace(",156;", ",157;"), Header.Replace("d00f", "beef")), source, start + 600);
+        json = feed.Snapshot(5);
+        Check(json.Contains("\"wifiPartialFresh\":2,\"wifiFullFresh\":1,\"wifiFreshMask\":15,\"wifiLastFullAt\":null"),
+            "156 ms skew cannot count as full, reboot clears old timestamp");
+        feed.Receive(Signed("8,21,110,110,0,0,7,1500", Header.Replace("d00f", "beef")), source, feed.Now);
+        feed.QueryTimedOut();
+        feed.InvalidReply();
+        feed.SocketError();
+        json = feed.Snapshot(9);
+        Check(json.Contains("\"wifiSkipped\":1") && json.Contains("\"samples\":[]") &&
+            json.Contains("\"wifiTimeouts\":1,\"wifiInvalid\":1,\"wifiSocketErrors\":1"), "expired sample and transport counters");
     }
 
     static void Main(string[] args)
@@ -156,6 +232,8 @@ internal static class TestRadio
 
         var source = IPAddress.Parse("192.168.10.80");
         CheckSchedule(lan, source);
+        CheckCadence(source);
+        CheckSweeps(source);
         var feed = new Feed(Device);
         Check(feed.Snapshot(0).Contains("\"link\":\"none\"") && feed.Snapshot(0).Contains("\"wifiEnabled\":false"), "offline");
         Check(feed.Snapshot(0).Contains("\"wifiBoot\":null,\"wifiLastReply\":null"), "no radio replies yet");
@@ -184,7 +262,7 @@ internal static class TestRadio
               json.Contains("\"usbConnected\":true") && json.Contains("\"seq\":4,\"now\""), "takeover without duplicates");
         Check(json.Contains("\"id\":22,\"raw\":1.83,\"d\":1.82,\"rx\":-72.2,\"fp\":-74,\"q\":3") &&
               feed.Snapshot(4).Contains("\"samples\":[]"), "units and cursor");
-        Check(json.Contains("\"link\":\"wifi\",\"boot\":\"d00f1234\",\"tagSeq\":2}") &&
+        Check(json.Contains("\"link\":\"wifi\",\"tag\":15,\"boot\":\"d00f1234\",\"tagSeq\":2}") &&
             json.Contains("\"wifiQueries\":3,\"wifiBroadcasts\":1,\"wifiReplies\":3"), "tag identities and packet counters");
         feed.QuerySent(false);
         feed.Receive(Signed(""), source, feed.Now);

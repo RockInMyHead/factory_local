@@ -79,11 +79,15 @@ internal sealed class Feed
     volatile bool paused, closing;
     Thread thread, radioThread;
     internal const int TimeoutMs = 1500;
+    const int MaxSkewMs = 155; // Keep aligned with web/sweeps.mjs.
     internal volatile bool RadioEnabled;
     internal volatile string Hint;
     internal bool RadioOff { get { return closing; } }
     string wifiIp = "", portalSsid = "";
     long lastReply, wifiQueries, wifiBroadcasts, wifiReplies;
+    long wifiTimeouts, wifiInvalid, wifiSocketErrors, wifiEmpty, wifiRepeated, wifiSkipped;
+    long wifiPartialFresh, wifiFullFresh, wifiLastFullAt, wifiRttMs;
+    int wifiFreshMask;
     uint lastBoot;
     bool preferWifi;
     readonly uint?[] radioSequence = new uint?[26];
@@ -149,8 +153,18 @@ internal sealed class Feed
 
     internal void ResetRadio()
     {
-        lock (gate) { lastReply = 0; wifiIp = ""; preferWifi = false; }
+        lock (gate)
+        {
+            lastReply = wifiLastFullAt = 0;
+            wifiFreshMask = 0;
+            wifiIp = "";
+            preferWifi = false;
+        }
     }
+
+    internal void QueryTimedOut() { lock (gate) ++wifiTimeouts; }
+    internal void InvalidReply() { lock (gate) ++wifiInvalid; }
+    internal void SocketError() { lock (gate) ++wifiSocketErrors; }
 
     internal void QuerySent(bool broadcast)
     {
@@ -235,7 +249,7 @@ internal sealed class Feed
     }
 
     static readonly Regex Distance = new Regex(
-        @"^BU01_DISTANCE anchor=(\d+) distance=(\S+) m raw=(\S+) m rx=(\S+) dBm fp=(\S+) dBm quality=(\S+)$",
+        @"^BU01_DISTANCE anchor=(\d+) distance=(\S+) m raw=(\S+) m rx=(\S+) dBm fp=(\S+) dBm quality=(\S+)(?: sweep=([0-9]{1,10}))?$",
         RegexOptions.CultureInvariant | RegexOptions.Compiled);
     static readonly Regex Tag = new Regex(@"^tag ID=0x([0-9A-Fa-f]{1,2})$");
     static readonly Regex Connected = new Regex(@"^TRACKING_WIFI connected ip=([0-9.]{7,15})(?: |$)");
@@ -266,6 +280,13 @@ internal sealed class Feed
         }
         int anchor;
         if (!Int32.TryParse(m.Groups[1].Value, out anchor) || anchor < 1 || anchor > 25) return;
+        long? sweepId = null;
+        if (m.Groups[7].Success)
+        {
+            uint value;
+            if (!UInt32.TryParse(m.Groups[7].Value, NumberStyles.None, Inv, out value)) return;
+            sweepId = value;
+        }
         string d = Number(m.Groups[2].Value, true), raw = Number(m.Groups[3].Value, true);
         if (raw == "null" || d == "null") return;
         lock (gate)
@@ -273,14 +294,14 @@ internal sealed class Feed
             long now = Now;
             if (paused || closing || WifiActive(now)) return;
             Append(anchor, now, true, raw, d, Number(m.Groups[4].Value, false),
-                Number(m.Groups[5].Value, false), Number(m.Groups[6].Value, false));
+                Number(m.Groups[5].Value, false), Number(m.Groups[6].Value, false), null, sweepId);
         }
     }
 
     bool WifiSeen(long now) { return !RadioOff && lastReply != 0 && now - lastReply < TimeoutMs; }
     bool WifiActive(long now) { return WifiSeen(now) && (preferWifi || paused || status != "connected"); }
 
-    internal void Receive(RadioPacket packet, IPAddress source, long at)
+    internal void Receive(RadioPacket packet, IPAddress source, long at, long rttMs = 0)
     {
         lock (gate)
         {
@@ -290,41 +311,72 @@ internal sealed class Feed
             // With a functioning USB feed, require a second timely reply before
             // switching. Never mix both transports into a single live stream.
             preferWifi = paused || status != "connected" || (WifiSeen(now) && wifiIp == ip && lastBoot == packet.Boot);
-            if (lastBoot != packet.Boot) Array.Clear(radioSequence, 0, radioSequence.Length);
+            if (lastBoot != packet.Boot)
+            {
+                Array.Clear(radioSequence, 0, radioSequence.Length);
+                wifiLastFullAt = 0;
+            }
             lastBoot = packet.Boot;
             lastReply = now;
             // Count authenticated traffic even when the tag's cache is empty,
             // all entries are repeats, or USB is still the preferred source.
             ++wifiReplies;
+            wifiRttMs = rttMs;
+            wifiFreshMask = 0;
             wifiIp = ip;
-            if (!preferWifi) return;
+            if (packet.Samples.Count == 0) ++wifiEmpty;
+            if (!preferWifi)
+            {
+                if (packet.Samples.Count != 0) ++wifiSkipped;
+                return;
+            }
             tag = packet.Tag;
+            if (packet.Samples.Count == 0) return;
+            bool newSequence = false;
+            long oldest = 0, newest = 0;
+            // Verify sorts by descending age. A successful retry can put any
+            // anchor last. UWR1 has no sweep counter, so group by signed reply.
             foreach (var sample in packet.Samples)
             {
                 int id = sample.Id;
                 var previous = radioSequence[id];
                 if (previous.HasValue && unchecked((int)(sample.Seq - previous.Value)) <= 0) continue;
                 radioSequence[id] = sample.Seq;
+                newSequence = true;
                 long t = at - sample.Age;
                 // USB has no packet sequence. Drop overlapping cached ranges on
                 // takeover, allowing for the serial buffer and network latency.
-                if (t <= lastTime[id] + (viaUsb[id] ? 100 : 0)) continue;
+                if (now - t >= TimeoutMs || t <= lastTime[id] + (viaUsb[id] ? 100 : 0)) continue;
+                if (wifiFreshMask == 0) oldest = t;
+                newest = t;
+                wifiFreshMask |= 1 << (id - 21);
                 Append(id, t, false, (sample.Raw / 100m).ToString(Inv), (sample.Distance / 100m).ToString(Inv),
                     (sample.Rx / 10m).ToString(Inv), (sample.Fp / 10m).ToString(Inv), (sample.Quality / 10m).ToString(Inv),
-                    sample.Seq);
+                    sample.Seq, wifiReplies);
             }
+            if (!newSequence) ++wifiRepeated;
+            else if (wifiFreshMask == 0) ++wifiSkipped;
+            else if (wifiFreshMask == 15 && newest - oldest <= MaxSkewMs)
+            {
+                ++wifiFullFresh;
+                wifiLastFullAt = oldest;
+            }
+            else ++wifiPartialFresh;
         }
     }
 
-    void Append(int anchor, long at, bool usb, string raw, string d, string rx, string fp, string q, uint? tagSeq = null)
+    void Append(int anchor, long at, bool usb, string raw, string d, string rx, string fp, string q,
+        uint? tagSeq = null, long? sweepId = null)
     {
         lastTime[anchor] = at;
         viaUsb[anchor] = usb;
         var row = new Reading { seq = ++sequence, t = at };
         row.json = String.Format(Inv,
-            "{{\"seq\":{0},\"t\":{1},\"id\":{2},\"raw\":{3},\"d\":{4},\"rx\":{5},\"fp\":{6},\"q\":{7},\"link\":\"{8}\"{9}}}",
-            row.seq, row.t, anchor, raw, d, rx, fp, q, usb ? "usb" : "wifi",
-            tagSeq.HasValue ? String.Format(Inv, ",\"boot\":\"{0:x8}\",\"tagSeq\":{1}", lastBoot, tagSeq.Value) : "");
+            "{{\"seq\":{0},\"t\":{1},\"id\":{2},\"raw\":{3},\"d\":{4},\"rx\":{5},\"fp\":{6},\"q\":{7}{8},\"link\":\"{9}\"{10}}}",
+            row.seq, row.t, anchor, raw, d, rx, fp, q,
+            sweepId.HasValue ? ",\"sweepId\":" + sweepId.Value.ToString(Inv) : "", usb ? "usb" : "wifi",
+            (tag.HasValue ? ",\"tag\":" + tag.Value.ToString(Inv) : "") +
+            (tagSeq.HasValue ? String.Format(Inv, ",\"boot\":\"{0:x8}\",\"tagSeq\":{1}", lastBoot, tagSeq.Value) : ""));
         rows.Enqueue(row);
         Trim(Now);
     }
@@ -351,6 +403,12 @@ internal sealed class Feed
                 run, (wifi || usb) ? "true" : "false", state, port, tag.HasValue ? tag.Value.ToString(Inv) : "null", sequence, now,
                 wifi ? "wifi" : usb ? "usb" : "none", seen ? wifiIp : "", seen ? "true" : "false",
                 usb ? "true" : "false", RadioEnabled ? "true" : "false", usb ? portalSsid : "", paused ? "true" : "false");
+            data.AppendFormat(Inv,
+                "\"wifiTimeouts\":{0},\"wifiInvalid\":{1},\"wifiSocketErrors\":{2},\"wifiEmpty\":{3},\"wifiRepeated\":{4}," +
+                "\"wifiSkipped\":{5},\"wifiPartialFresh\":{6},\"wifiFullFresh\":{7},\"wifiFreshMask\":{8},\"wifiLastFullAt\":{9},\"wifiRttMs\":{10},",
+                wifiTimeouts, wifiInvalid, wifiSocketErrors, wifiEmpty, wifiRepeated, wifiSkipped, wifiPartialFresh,
+                wifiFullFresh, wifiFreshMask, wifiLastFullAt == 0 ? "null" : wifiLastFullAt.ToString(Inv),
+                lastReply == 0 ? "null" : wifiRttMs.ToString(Inv));
             data.AppendFormat(Inv,
                 "\"wifiBoot\":{0},\"wifiLastReply\":{1},\"wifiQueries\":{2},\"wifiBroadcasts\":{3},\"wifiReplies\":{4},\"samples\":[",
                 lastReply == 0 ? "null" : "\"" + lastBoot.ToString("x8", Inv) + "\"",
@@ -547,7 +605,8 @@ internal static class Host
         switch (path)
         {
             case "/index.html": mime = "text/html; charset=utf-8"; break;
-            case "/app.js": case "/geometry.js": mime = "text/javascript; charset=utf-8"; break;
+            case "/app.js": case "/geometry.js": case "/motion.mjs": case "/sweeps.mjs":
+                mime = "text/javascript; charset=utf-8"; break;
             case "/app.css": mime = "text/css; charset=utf-8"; break;
             case "/sample.json": mime = "application/json; charset=utf-8"; break;
             default:

@@ -122,8 +122,9 @@
   }
 
   // Fit a single coherent set of ranges. No state carries over between frames.
-  function solveRanges(rows) {
+  function solveRanges(rows, trust, mode) {
     if (!Array.isArray(rows) || rows.length < 4) return null;
+    if (trust !== undefined && (!Array.isArray(trust) || trust.length !== rows.length)) return null;
     const points = [], ids = new Set();
     let sw = 0, sx = 0, sy = 0, sb = 0;
     for (const row of rows) {
@@ -140,7 +141,9 @@
       const b = (x*x + y*y - (row.r - rows[0].r)*(row.r + rows[0].r)) / 2;
       // Half the squared range has error proportional to the slant range m,
       // even when a known height was subtracted to obtain the planar radius r.
-      const sigma = Math.max(0.35, m), w = 1 / (sigma*sigma);
+      const factor = trust === undefined ? 1 : trust[points.length];
+      if (!Number.isFinite(factor) || factor <= 0 || factor > 1) return null;
+      const sigma = Math.max(0.35, m), w = factor / (sigma*sigma);
       points.push({x, y, b, w, sigma});
       sw += w;
       sx += w*x;
@@ -167,10 +170,12 @@
     const x = rows[0].x + px, y = rows[0].y + py;
     if (![x, y].every(Number.isFinite)) return null;
     let error = 0, squared = 0, gx = 0, gy = 0, gxy = 0;
-    const residuals = [];
+    const residuals = [], closure = [];
     for (let i = 0; i < rows.length; i++) {
       const p = points[i];
-      error += ((p.x*px + p.y*py - p.b) / p.sigma)**2;
+      const component = (p.x*px + p.y*py - p.b) / p.sigma;
+      closure.push(component);
+      error += component**2;
       // Keep projected circle errors visible even if the free intercept
       // absorbs the same large bias on every anchor.
       const dx = x - rows[i].x, dy = y - rows[i].y, d = Math.hypot(dx, dy);
@@ -185,11 +190,14 @@
     }
     const consistency = Math.sqrt(error / (rows.length - 3));
     const rms = Math.sqrt(squared / rows.length);
-    if (!(consistency <= 0.20 && rms <= 0.50)) return null;
+    // Inspection exposes the signed residuals to the temporal check only.
+    if (!(rms <= .50 && Number.isFinite(consistency))) return null;
+    if (mode !== 'inspect' && consistency > .20) return null;
     const gdet = gx*gy - gxy*gxy;
     if (!(gdet > 1e-12 * (gx + gy)**2)) return null;
     const gdop = Math.sqrt((gx + gy) / gdet);
-    return {x, y, rms, residuals, gdop, consistency};
+    const result = {x, y, rms, residuals, gdop, consistency};
+    return mode === 'inspect' ? {...result, closure, provisional:consistency > .20} : result;
   }
 
   function layoutFromSides(sides) {

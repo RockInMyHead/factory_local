@@ -1,5 +1,6 @@
 import type { Warehouse2DPlan, WarehouseSnapshot } from '@/store/warehouseStore';
 import { solveRanges } from './rangeFit.ts';
+import { updateMotion } from '../../../tools/uwb-room/web/motion.mjs';
 export type Anchor = {
     id: number;
     x: number;
@@ -9,6 +10,10 @@ export type Anchor = {
 export type Range = {
     anchor_id: number;
     m: number;
+    raw_m?: number;
+    rx?: number;
+    fp?: number;
+    q?: number;
     age_ms: number;
     seq?: number;
 };
@@ -25,6 +30,7 @@ export type Frame = {
 export type Sample = {
     frame: Frame;
     receivedAt: number;
+    recent?: Frame[];
 };
 export type Position = {
     x: number;
@@ -32,9 +38,13 @@ export type Position = {
     rms: number;
     approximate: boolean;
     anchors: number;
+    excludedAnchor?: number;
+    geometryAdjusted?: boolean;
+    maxResidual?: number;
 };
 export type TrackPoint = Position & {
     at: number;
+    breakBefore?: boolean;
 };
 export type PlanState = Partial<WarehouseSnapshot>;
 export type Layout = {
@@ -58,9 +68,15 @@ export function parseFrame(value: unknown): Frame {
         if (!r || !Number.isInteger(r.anchor_id) || r.anchor_id < 0 || r.anchor_id > 44 || seen.has(r.anchor_id) || !Number.isFinite(r.m) || r.m <= 0 || !Number.isFinite(r.age_ms) || r.age_ms < 0)
             throw Error('Некорректное расстояние, возраст или повтор ID якоря');
         seen.add(r.anchor_id);
-        return { anchor_id: r.anchor_id, m: r.m, age_ms: r.age_ms };
+        return { anchor_id: r.anchor_id, m: r.m, age_ms: r.age_ms,
+            ...(Number.isInteger(r.seq) && r.seq > 0 && r.seq <= 0xffffffff ? {seq:r.seq} : {}),
+            ...(Number.isFinite(r.rx) && r.rx >= -200 && r.rx < 0 ? {rx:r.rx} : {}),
+            ...(Number.isFinite(r.fp) && r.fp >= -200 && r.fp < 0 ? {fp:r.fp} : {}),
+            ...(Number.isFinite(r.q) && r.q > 0 && r.q <= 10000 ? {q:r.q} : {}),
+            ...(Number.isFinite(r.raw_m) && r.raw_m >= .05 && r.raw_m <= 100 ? {raw_m:r.raw_m} : {}) };
     });
     return { tag_id: v.tag_id as number, ranges, wifi_connected: v.wifi_connected, connected: v.connected === false ? false : true,
+        ...(typeof v.boot === 'string' && /^[a-f0-9]{8}$/.test(v.boot) ? {boot:v.boot} : {}),
         firmware: typeof v.firmware === 'string' ? v.firmware : undefined, role: typeof v.role === 'string' ? v.role : undefined,
         received_at: typeof v.received_at === 'number' && Number.isFinite(v.received_at) ? v.received_at : undefined };
 }
@@ -71,19 +87,110 @@ export function freshRanges(sample: Sample | null, now: number, maxAgeMs = 3000)
     const transportAge = sample.frame.received_at === undefined ? 0 : Math.max(0, sample.receivedAt - sample.frame.received_at * 1000);
     return sample.frame.ranges.filter(r => r.age_ms + transportAge + Math.max(0, now - sample.receivedAt) < maxAgeMs);
 }
+function benchCircles(anchors: Anchor[], ranges: Range[], tagZ: number) {
+    if (anchors.length !== 4 || ranges.length !== 4 || !Number.isFinite(tagZ)) return null;
+    const ages = ranges.map(r => r.age_ms);
+    if (ages.some(ms => !Number.isFinite(ms) || ms < 0 || ms >= 1500) ||
+        Math.max(...ages) - Math.min(...ages) > 155) return null;
+    const circles = [];
+    for (const a of anchors) {
+        const v = ranges.find(r => r.anchor_id === a.id);
+        const dz = a.z - tagZ;
+        if (!v || !(v.m > 0) || v.m < Math.abs(dz)) return null;
+        circles.push({id:a.id, seq:v.seq, x:a.x, y:a.y, dz, m:v.m, raw_m:v.raw_m,
+            rx:v.rx, fp:v.fp, q:v.q, r:Math.sqrt(v.m**2 - dz**2)});
+    }
+    return circles;
+}
+
+export type BenchTrack = {
+    key:string | null;
+    seqs:number[] | null;
+    filter:ReturnType<typeof updateMotion>;
+    point:TrackPoint;
+};
+
+function measurementTime(frame:Frame, receivedAt:number, ranges = frame.ranges) {
+    const radioTime = Math.min(receivedAt, Math.round((frame.received_at ?? receivedAt/1000)*1000));
+    return radioTime - Math.max(...ranges.map(r=>r.age_ms));
+}
+
+// Called once per packet, never from a render timer. A missing/partial sweep
+// gives no new point. The UI can display the previous fix with an age label.
+export type GeometryHistory = {window?:unknown};
+export function stepBench(anchors:Anchor[], tagZ:number, sample:Sample, prior:BenchTrack | null,
+    geometry?:GeometryHistory):BenchTrack | null {
+    const { frame, receivedAt } = sample;
+    const stream = frame.tag_id + '/' + (frame.boot ?? 'snapshot');
+    const ranges = freshRanges(sample, receivedAt, 1500).sort((a,b)=>a.anchor_id-b.anchor_id);
+    const circles = benchCircles(anchors, ranges, tagZ);
+    if (!circles) return null;
+    const at = measurementTime(frame,receivedAt,ranges);
+    const seqs = frame.boot ? ranges.map(r=>r.seq) : null;
+    if (seqs && (new Set(seqs).size!==4 || seqs.some(s=>!Number.isInteger(s) || s<1 || s>0xffffffff))) return null;
+    const same = prior?.filter.stream === stream;
+    if (same && (at <= prior.point.at || (seqs && prior.seqs &&
+        seqs.some((s,i)=>((s-prior.seqs[i])|0)<=0)))) return null;
+    const filter = updateMotion(circles,at,stream,prior?.filter,solveRanges,geometry);
+    if (!filter) return null;
+    const {x,y,rms} = filter;
+    const breakBefore = !same || prior.filter.layout !== filter.layout || at-prior.point.at>=1500;
+    const excludedAnchor = filter.excludedAnchor;
+    return {key:frameKey(frame), seqs, filter, point:{
+        at,x,y,rms,breakBefore,anchors:excludedAnchor == null ? 4 : 3,
+        approximate:filter.approximate, maxResidual:filter.maxResidual,
+        ...(filter.localBias != null ? {geometryAdjusted:true} : {}),
+        ...(excludedAnchor == null ? {} : {excludedAnchor})
+    }};
+}
+
+// Keep the newest live frame (possibly partial) for the UI, but advance the
+// filter on each complete sweep since the last GET. Every candidate uses its
+// own bridge timestamp and the same client arrival time for expiry checks.
+export function stepBenchBatch(anchors:Anchor[], tagZ:number, sample:Sample, prior:BenchTrack | null,
+    geometry:GeometryHistory={}) {
+    const {frame,receivedAt,recent} = sample;
+    const accepted: {track:BenchTrack; ranges:Range[]}[] = [];
+    if (!frame.wifi_connected || frame.connected === false) return accepted;
+    if (!frame.boot || !Array.isArray(recent) || !recent.length) {
+        const track=stepBench(anchors,tagZ,sample,prior,geometry);
+        if (track) accepted.push({track,ranges:freshRanges(sample,receivedAt,1500)});
+        return accepted;
+    }
+    const candidates: Frame[] = [];
+    for (const raw of recent.slice(-10)) {
+        let f:Frame;
+        try { f=parseFrame(raw); } catch { continue; }
+        if (f.boot!==frame.boot || f.tag_id!==frame.tag_id || f.ranges.length!==4 ||
+            f.received_at===undefined || (frame.received_at!==undefined && f.received_at>frame.received_at)) continue;
+        candidates.push(f);
+    }
+    // A cached head can contain an updated network delay for the same
+    // four sequences. Prefer the receiver's original valid timing, like the recorder.
+    const headKey=frameKey(frame);
+    if (frame.ranges.length===4 && !candidates.some(f=>frameKey(f)===headKey &&
+        benchCircles(anchors,freshRanges({frame:f,receivedAt},receivedAt,1500),tagZ))) candidates.push(frame);
+    candidates.sort((a,b)=>measurementTime(a,receivedAt)-measurementTime(b,receivedAt));
+    for (const f of candidates) {
+        const track=stepBench(anchors,tagZ,{frame:f,receivedAt},prior,geometry);
+        if (!track) continue;
+        accepted.push({track,ranges:f.ranges});
+        prior=track;
+    }
+    return accepted;
+}
+
+export function visibleBench(track:BenchTrack | null, sample:Sample | null, now:number) {
+    if (!track || !sample || sample.frame.connected === false || !sample.frame.wifi_connected ||
+        track.filter.stream !== sample.frame.tag_id+'/'+(sample.frame.boot ?? 'snapshot') ||
+        Math.max(now,sample.receivedAt)-track.point.at >= 1500) return null;
+    return track.point;
+}
+
 export function locate(anchors: Anchor[], ranges: Range[], tagZ: number, benchSweep = false): Position | null {
     if (benchSweep) {
-        if (anchors.length !== 4 || ranges.length !== 4 || !Number.isFinite(tagZ)) return null;
-        const ages = ranges.map(r => r.age_ms);
-        if (ages.some(ms => !Number.isFinite(ms) || ms < 0 || ms > 1500) ||
-            Math.max(...ages) - Math.min(...ages) > 155) return null;
-        const circles = [];
-        for (const a of anchors) {
-            const v = ranges.find(r => r.anchor_id === a.id);
-            if (!v || !(v.m > 0) || v.m < Math.abs(a.z - tagZ)) return null;
-            circles.push({id:a.id, x:a.x, y:a.y, m:v.m, r:Math.sqrt(v.m**2 - (a.z - tagZ)**2)});
-        }
-        const fit = solveRanges(circles);
+        const circles = benchCircles(anchors,ranges,tagZ);
+        const fit = circles && solveRanges(circles);
         return fit ? {x:fit.x, y:fit.y, rms:fit.rms, anchors:4, approximate:fit.rms > .2} : null;
     }
     const rows = anchors.flatMap(a => { const r = ranges.find(r => r.anchor_id === a.id); return r ? [{ ...a, m: r.m, r2: Math.max(0, r.m ** 2 - (a.z - tagZ) ** 2) }] : []; });
@@ -203,7 +310,7 @@ export function heatmap(points: TrackPoint[]) {
     }>();
     for (let i = 1; i < points.length; i++) {
         const prev = points[i - 1], dt = (points[i].at - prev.at) / 1000;
-        if (dt <= 0 || dt > 4)
+        if (points[i].breakBefore || dt <= 0 || dt > 4)
             continue;
         const x = Math.floor(prev.x / .5) * .5, y = Math.floor(prev.y / .5) * .5, key = `${x}:${y}`;
         const cell = cells.get(key) ?? { x, y, seconds: 0 };
@@ -213,7 +320,7 @@ export function heatmap(points: TrackPoint[]) {
     return [...cells.values()];
 }
 export function trajectorySegments(points: TrackPoint[]) { const groups: TrackPoint[][] = []; for (const p of points) {
-    if (!groups.length || p.at - groups.at(-1)!.at(-1)!.at > 4000)
+    if (!groups.length || p.breakBefore || p.at - groups.at(-1)!.at(-1)!.at > 4000)
         groups.push([]);
     groups.at(-1)!.push(p);
 } return groups; }

@@ -11,13 +11,26 @@ const roomId = 'uwb_bench_' + stand.tagId;
 const name = 'Стенд UWB · зона измерений';
 const key = roomId + ':0';
 // An extent for the survey drawing, not dimensions of the warehouse walls.
-const floorPlan = { width: 3.368, depth: 6.211, centerX: 0.934, centerZ: 2.3555 };
+const positions = anchorLayout(stand);
+const floorPlan = surveyBounds(positions);
 const room = { id: roomId, name, floors: 1, floorPlan };
 const fields = ['shelves', 'pallets', 'boxes', 'items', 'floorZones', 'sceneObjects'];
 
+function surveyBounds(anchors) {
+  // Retain the old drawing on its original plan. A survey along 22–24
+  // has a different origin and dimensions. Allow margin around all anchors.
+  if (stand.sides['21-23'] != null) return {width:3.368,depth:6.211,centerX:.934,centerZ:2.3555};
+  const bounds = (key, minimum) => {
+    const values=Object.values(anchors).map(p=>p[key]);
+    const lo=Math.min(...values), hi=Math.max(...values);
+    return [Math.max(minimum,Math.ceil((hi-lo+1.5)*10)/10),Math.round((hi+lo)*100)/200];
+  };
+  const [width,centerX]=bounds('x',3.4), [depth,centerZ]=bounds('z',6.8);
+  return {width,depth,centerX,centerZ};
+}
+
 function createPlan() {
   const { width, depth, centerX, centerZ } = floorPlan;
-  const positions = anchorLayout(stand);
   const anchors = [21, 22, 23, 24].map(id => {
     const { x, z } = positions[id];
     if (!Number.isFinite(x) || !Number.isFinite(z) ||

@@ -23,6 +23,17 @@ describe('UWB protocol and freshness',()=>{
     expect(freshRanges({frame:{...frame(),wifi_connected:false},receivedAt:1000},1000)).toEqual([]);
     expect(freshRanges({frame:frame(),receivedAt:1000},4000)).toEqual([]);
   });
+  it('passes radio metrics without rescaling and tolerates old frames and missing diagnostics',()=>{
+    const [range]=distances(3,4);
+    const radio={rx:-70.5,fp:-93.2,q:50.4};
+    const parse=(fields:object)=>parseFrame({tag_id:15,wifi_connected:true,ranges:[{...range,...fields}]}).ranges[0];
+    expect(parse(radio)).toEqual({...range,...radio});
+    expect(parse({})).toEqual(range);
+    expect(parse({rx:NaN,fp:-Infinity,q:'50'})).toEqual(range);
+    expect(parse({rx:0,fp:0,q:0})).toEqual(range);
+    expect(parse({rx:-200.1,fp:1,q:10000.1})).toEqual(range);
+    expect(parse({...radio,q:-1})).toEqual({...range,rx:radio.rx,fp:radio.fp});
+  });
 });
 describe('range positioning',()=>{
   it('recovers known positions including height difference and outside-plan coordinates',()=>{

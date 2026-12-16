@@ -45,7 +45,8 @@
   .uwb-survey .uwb-map {height:clamp(380px,58dvh,620px)}
   .uwb-survey .uwb-map-top {align-items:flex-start}
   .uwb-survey-position,.uwb-survey-title {gap:5px}
-  .uwb-survey-position span:last-child,.uwb-survey .uwb-map-hint {display:none}
+  .uwb-survey-position:not([data-held]) span:last-child,
+  .uwb-survey-position[data-held] span:not(:last-child),.uwb-survey .uwb-map-hint {display:none}
 }
 .uwb-page {
   background:linear-gradient(180deg,#e2ecf9ad,#eef3f8 470px),url('../assets/home-hero-warehouse.webp') center 40% / cover fixed;

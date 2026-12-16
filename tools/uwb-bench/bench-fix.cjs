@@ -1,16 +1,29 @@
 'use strict';
 // The same weighted range estimator is used by the desktop map.
 require('../uwb-room/web/geometry.js');
+const {updateMotion} = require('../uwb-room/web/motion.mjs');
 const ids = [21, 22, 23, 24];
 const round = x => Math.round(x * 1000) / 1000;
 
 function anchorLayout({sides, oppositeSides}) {
   if (typeof oppositeSides !== 'boolean') throw Error('Anchor orientation required');
+  if (sides['23-24'] != null && sides['21-23'] != null)
+    throw Error('Ambiguous survey origin. Supply five sides and check the sixth independently.');
   const d = (a,b) => {
     const n = sides[a+'-'+b];
     if (!Number.isFinite(n) || n <= 0) throw Error('Missing inter-anchor distance');
     return n;
   };
+  // A perimeter plus the 22–24 diagonal defines two triangles. Keep
+  // 21 as origin, 22 on +Z, and 24 at positive X in this survey.
+  if (sides['23-24'] != null && sides['21-23'] == null) {
+    const L=d(21,22), a=d(21,24), c=d(22,24), b=d(22,23), e=d(23,24);
+    const z=(L*L+a*a-c*c)/(2*L), u=(b*b+c*c-e*e)/(2*c);
+    if (!(a*a-z*z>1e-6 && b*b-u*u>1e-6)) throw Error('Invalid anchor triangle');
+    const x=Math.sqrt(a*a-z*z), h=Math.sqrt(b*b-u*u)*(oppositeSides ? 1 : -1);
+    return {21:{x:0,z:0},22:{x:0,z:L},24:{x,z},
+      23:{x:(u*x+h*(L-z))/c,z:L+(u*(z-L)+h*x)/c}};
+  }
   // Solve the two triangles on the common 21–22 diagonal, then align
   // the drawing's X axis with 24 -> 21 and point Z towards anchor 22.
   const L = d(21,22);
@@ -28,33 +41,91 @@ function anchorLayout({sides, oppositeSides}) {
   }));
 }
 
-function position(snapshot, stand, anchors, previous, now=Date.now()) {
+function readSweep(snapshot, stand, now) {
   const {state,frame}=snapshot || {};
   const skip=reason=>({skip:reason});
-  if(state!=='connected' || !frame?.wifi_connected) return skip('offline');
-  if(frame.tag_id!==stand.tagId || !/^[0-9a-f]{8}$/.test(frame.boot) ||
+  if(state!=='connected' || frame?.wifi_connected!==true || frame.connected===false) return skip('offline');
+  if(frame.tag_id!==stand.tagId || typeof frame.boot!=='string' || !/^[0-9a-f]{8}$/.test(frame.boot) ||
      !Number.isFinite(frame.received_at)) return skip('identity');
+  const offset=now-Math.round(1000*frame.received_at);
+  if(offset<0 || offset>=1500) return skip('stale');
   if(!Array.isArray(frame.ranges) || frame.ranges.length!==4) return skip('incomplete');
-  const rows=ids.map(id=>frame.ranges.find(r=>r.anchor_id===id));
+  const rows=ids.map(id=>frame.ranges.find(r=>r?.anchor_id===id));
   if(rows.some(r=>!r || !Number.isInteger(r.seq) || r.seq<1 || r.seq>0xffffffff ||
       !Number.isFinite(r.m) || r.m<=0 || !Number.isFinite(r.age_ms) || r.age_ms<0) ||
       new Set(rows.map(r=>r.seq)).size!==4) return skip('invalid');
-  const offset=now-Math.round(1000*frame.received_at);
   const ages=rows.map(r=>r.age_ms+offset);
-  if(offset<0 || Math.max(...ages)>=1500) return skip('stale');
+  if(Math.max(...ages)>=1500) return skip('stale');
   if(Math.max(...ages)-Math.min(...ages)>155) return skip('skew');
+  return {frame,rows,ages,measured:now-Math.max(...ages)};
+}
+
+function estimate({frame,rows,ages,measured}, anchors, previous) {
   // All four measurements must advance. A cached reply cannot generate a
   // second position. Accept unsigned rollover and a genuine new tag boot.
-  if(previous?.boot===frame.boot && rows.some((r,i)=>((r.seq-previous.seqs[i])|0)<=0))
-    return skip('repeat');
-  const fix=globalThis.Geo.solveRanges(rows.map(r=>{
+  const same=previous?.boot===frame.boot;
+  if(same && (rows.some((r,i)=>((r.seq-previous.seqs[i])|0)<=0) ||
+      measured<=(previous.measured??previous.motion?.at))) return {skip:'repeat'};
+  const motion=same ? previous.motion : undefined;
+  // Copy the window holder. Scoring a new frame never mutates a prior cursor.
+  const geometry=same ? {...previous.geometry} : {};
+  const cursor={boot:frame.boot,seqs:rows.map(r=>r.seq),measured,motion,geometry};
+  const fix=updateMotion(rows.map(r=>{
     const a=anchors[r.anchor_id];
-    return {id:r.anchor_id,x:a.x,y:a.z,r:r.m};
-  }));
-  if(!fix || !Number.isFinite(fix.rms) || fix.rms>0.5) return skip('inconsistent');
+    return {id:r.anchor_id,seq:r.seq,x:a.x,y:a.z,r:r.m,m:r.m,raw_m:r.raw_m,
+      rx:Number.isFinite(r.rx) && r.rx>=-200 && r.rx<0 ? r.rx : undefined,
+      fp:Number.isFinite(r.fp) && r.fp>=-200 && r.fp<0 ? r.fp : undefined,
+      q:Number.isFinite(r.q) && r.q>0 && r.q<=10000 ? r.q : undefined};
+  }),measured,frame.tag_id+'/'+frame.boot,motion,globalThis.Geo.solveRanges,geometry);
+  // An inconsistent sweep is still valuable in a trace. Consume it once
+  // without changing the last accepted position or radio filter.
+  if(!fix || !Number.isFinite(fix.rms) || fix.rms>0.5) return {skip:'inconsistent',cursor};
+  cursor.motion=fix;
   return {
-    payload:{trackerId:'board-'+stand.tagId,x:round(fix.x),z:round(fix.y),source:'tracker'},
-    cursor:{boot:frame.boot,seqs:rows.map(r=>r.seq)},ages,metres:rows.map(r=>r.m),rms:round(fix.rms)
+    payload:{trackerId:'board-'+frame.tag_id,x:round(fix.x),z:round(fix.y),
+      source:fix.approximate ? 'tracker-approx' : 'tracker'},
+    cursor,ages,metres:rows.map(r=>r.m),rms:round(fix.rms)
   };
 }
-module.exports={anchorLayout,position};
+
+function position(snapshot, stand, anchors, previous, now=Date.now()) {
+  const sweep=readSweep(snapshot,stand,now);
+  return sweep.skip ? sweep : estimate(sweep,anchors,previous);
+}
+
+function positionBatch(snapshot, stand, anchors, previous, now=Date.now()) {
+  const head=readSweep(snapshot,stand,now);
+  const frame=snapshot?.frame, candidates=[], sweeps=[];
+  let cursor=previous, current=head.skip ? head : {skip:'repeat'};
+  // A partial current reply does not invalidate full sweeps of the same
+  // boot in the buffer. A disconnected or foreign head does.
+  if(Array.isArray(snapshot?.recent) && head.skip!=='offline' && head.skip!=='identity' &&
+      Math.round(frame.received_at*1000)<=now) {
+    for(const f of snapshot.recent.slice(-10)) {
+      if(f?.boot!==frame.boot || f.received_at>frame.received_at) continue;
+      const sweep=readSweep({state:snapshot.state,frame:f},stand,now);
+      if(!sweep.skip) candidates.push(sweep);
+    }
+  }
+  // A later poll may return the same sequence with a slightly different
+  // RTT estimate. Prefer the receiver's original frame in recent.
+  if(!head.skip && !candidates.some(s=>s.rows.every((r,i)=>r.seq===head.rows[i].seq)))
+    candidates.push(head);
+  candidates.sort((a,b)=>a.measured-b.measured);
+  for(const sweep of candidates) {
+    const fix=estimate(sweep,anchors,cursor);
+    if(!fix.cursor) continue;
+    cursor=fix.cursor;
+    sweeps.push({frame:sweep.frame,t:sweep.measured,fix});
+    if(!head.skip && cursor.seqs.every((seq,i)=>seq===head.rows[i].seq)) current=fix;
+  }
+  return {sweeps,current,cursor};
+}
+
+const apiCounters=['polls','replies','invalid','timeouts','socketErrors','empty','repeated','partial','full','skippedSeq'];
+function apiStats(stats) {
+  if(!stats) return undefined;
+  return Object.fromEntries([...apiCounters,'rttMs','maxFullGapMs']
+    .filter(k=>Number.isFinite(stats[k]) || stats[k]===null).map(k=>[k,stats[k]]));
+}
+module.exports={anchorLayout,position,positionBatch,apiStats,apiCounters};

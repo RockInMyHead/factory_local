@@ -1,4 +1,6 @@
-'use strict';
+import {updateMotion} from './motion.mjs';
+import {createSweeps, MAX_AGE} from './sweeps.mjs';
+const readSweeps = createSweeps(updateMotion, Geo);
 const $=id=>document.getElementById(id);
 const ids=[21,22,23,24];
 const colors={21:'#69cdfc',22:'#fdaf63',23:'#bc9bff',24:'#4ee0bf'};
@@ -77,7 +79,7 @@ let cfg=defaultConfig();
 const storeKey='kontur:room:v1';
 try {const saved=JSON.parse(localStorage.getItem(storeKey)); if(saved&&layout(saved)&&ids.every(id=>Number.isFinite(layout(saved)[id].x)&&Number.isFinite(saved.laser[id])))cfg=saved;}catch{}
 let sample=[],buffer=[],replay=false,pausedView=null,field='d',run=null,after=0,mode='loading',port='',tag=null;
-let link='',usbPaused=false,wifiIp='',portalSsid='',wifiEnabled=false;
+let link='',usbPaused=false,wifiIp='',portalSsid='',wifiEnabled=false,liveStream='',expiry;
 let liveTime=0,received=0,cursor=120000,speed=1,playing=false,stamp=0,focus=null,refsOn=false,closed=false;
 let config=cfg, view={},zoom=1,pan={x:0,y:0},chartHit=null, drag=null,toastTimer;
 const holdBtn=$('hold');
@@ -93,27 +95,24 @@ function dataModel(){
  const limit=config.tol/100;
  const current=data.filter(s=>s.t<=t&&s.t>=t-120000&&ids.includes(s.id));
  const validSource=replay||pausedView||mode==='connected';
- const groups={},points=layout(config), rows=[];
+ const groups={},points=layout(config);
  let good=0,total=0;
  for(const id of ids){
    const series=current.filter(s=>s.id===id);
    const last=series.at(-1), age=last?t-last.t:Infinity;
-   const fresh=!!(validSource&&last&&age<=(replay?2500:1500));
+   const fresh=!!(validSource&&last&&age<MAX_AGE);
    const dist=fresh?last[field]:NaN, r=horizontal(dist,config.z[id]);
    const pass=series.filter(s=>Math.abs(s[field]-ref[id])<=limit+1e-7).length;
-   if(fresh&&Number.isFinite(r))rows.push({id,...points[id],r,m:dist});
    groups[id]={series,last,age,fresh,dist,r,delta:dist-ref[id],pass};
    if(!focus||id===focus){good+=pass;total+=series.length}
  }
  const active=ids.filter(id=>groups[id].fresh).length;
- // Raw radii stay visible. A filtered position needs four coherent readings.
- const latest=rows.map(p=>groups[p.id].last);
- const times=latest.map(s=>s.t);
- const coherent=rows.length===4 && Math.max(...times)-Math.min(...times)<=155 &&
-     latest.every(s=>s.link===latest[0].link&&s.boot===latest[0].boot);
- const fix=field==='raw'?Geo.solve(rows):coherent?Geo.solveRanges(rows):null;
- return {t,current,ref,compare,limit,groups,points,rows,fix,coherent,total,good,active};
+ const stream=replay?'demo':pausedView?.stream??liveStream;
+ const sweep=validSource?readSweeps(current,t,stream,points,config.z,field==='raw')
+   :{rows:[],fix:null,coherent:false,holding:false};
+ return {t,current,ref,compare,limit,groups,points,...sweep,total,good,active};
 }
+function shownTag(){return replay?15:pausedView?pausedView.tag:tag}
 function updateButtons(){
  select($('now'),!replay);select($('record'),replay);select($('filtered'),field==='d');select($('raw'),field==='raw');
  $('playback').hidden=!replay;document.body.classList.toggle('record',replay);
@@ -127,7 +126,7 @@ function updateButtons(){
  $('control').setAttribute('aria-label',$('control').title);
  setIcon($('control'),paused?'play':'pause');
  $('control').disabled=['offline','closed','loading','unpaired'].includes(mode);
- $('tagID').textContent='ID '+(replay?15:tag??'—');
+ $('tagID').textContent='ID '+(shownTag()??'—');
  $('kind').innerHTML=icon(modelOnly(config)?'warn':'map')+(config.mode==='demo'?'Условная схема':modelOnly(config)?'Схема · уточните сторону':config.mode==='sides'?'План по замерам':'План по координатам');
  $('kind').classList.toggle('warn',modelOnly(config));
  $('refs').hidden=!view.compare;select($('refs'),refsOn);
@@ -154,6 +153,13 @@ function tableInit(){
 }
 function render(){
  view=dataModel();const v=view;
+ // A slow or stalled HTTP request must not keep an old marker on screen.
+ clearTimeout(expiry);
+ if(!replay&&!pausedView&&mode==='connected'){
+   const times=ids.map(id=>v.groups[id].last?.t).concat(v.fix?.at)
+     .filter(t=>Number.isFinite(t)&&v.t-t<MAX_AGE);
+   if(times.length)expiry=setTimeout(render,Math.ceil(Math.min(...times)+MAX_AGE-v.t));
+ }
  updateButtons();
  $('connected').textContent=v.active+' / 4';
  $('connected').style.setProperty('--lamp',v.active===4?'#b8ee7b':'#ffb27b');
@@ -175,12 +181,26 @@ function render(){
  $('percent').textContent=v.total?(v.compare?fmt(100*v.good/v.total,1)+'%':v.total):'—';
  $('counts').textContent=v.total?(v.compare?v.good+' из '+v.total+' замеров':'за период'):'Нет данных';
  const windowMs=v.current.length?Math.min(120000,Math.max(0,v.t-v.current[0].t)):0;
- $('period').innerHTML='<span>'+(v.compare?'Отклонение, см':'Дальность, м')+'</span><span>'+(replay?'Запись · 14.12.26':pausedView?'Кадр':'За '+Math.round(windowMs/1000)+' с')+'</span>';
+ $('period').innerHTML='<span>'+(v.compare?'Отклонение, см':'Дальность, м')+'</span><span>'+(replay?'Запись теста':pausedView?'Кадр':'За '+Math.round(windowMs/1000)+' с')+'</span>';
  const solution=v.fix;
  v.refPoint=refsOn&&v.compare?solveRefs(config,v.ref):null;
  const rms=solution?' · невязка '+fmt(solution.rms*100,1)+' см':'';
- const reason=field==='d'?(v.coherent?'Дальности не согласуются':'Жду 4 замера одного цикла'):(v.rows.length<3?'Для позиции нужны 3 якоря':'Проверьте геометрию');
+ const reason=field==='d'?(v.coherent?'Дальности не согласуются':'Жду 4 замера одного цикла'):(v.rows.length<3?'Жду 3 замера одного цикла':'Проверьте геометрию');
  $('pos').innerHTML=!solution?reason:(modelOnly(config)?'<b>Оценка на схеме</b>':'<b>X '+fmt(solution.x)+' &nbsp; Y '+fmt(solution.y)+' м</b>')+rms;
+ if(v.holding)$('pos').innerHTML+='<small>Прошлая позиция · '+fmt((v.t-solution.at)/1000,1)+' с назад · жду новый цикл</small>';
+ if(field==='d'&&v.coherent&&!v.holding&&solution?.excludedAnchor!=null){
+   $('pos').innerHTML+='<small>Скачок №'+solution.excludedAnchor+' · смещение по 3 якорям, невязка по 4</small>';
+ }else if(field==='d'&&v.coherent&&!v.holding&&solution?.localBias!=null){
+   $('pos').innerHTML+='<small>Приблизительно · устойчивое расхождение '+fmt(solution.consistency*100,1)+' см</small>';
+ }else if(field==='d'&&v.coherent&&!v.holding&&solution?.trust){
+   const reduced=ids.flatMap((id,i)=>{
+     const w=solution.trust[i];
+     return Number.isFinite(w)&&w>=0&&w<=.95?['№'+id+'&nbsp;×'+fmt(w)]:[];
+   });
+   if(reduced.length)$('pos').innerHTML+='<small>Вес '+reduced.join(' · ')+'</small>';
+ }
+ if(field==='d'&&v.coherent&&!v.holding&&solution?.maxResidual>.20)
+   $('pos').innerHTML+='<small>Наибольшая невязка радиуса '+fmt(solution.maxResidual*100,1)+' см</small>';
  if(solution&&v.refPoint&&!modelOnly(config)){
     const gap=Math.hypot(solution.x-v.refPoint.x,solution.y-v.refPoint.y);
     $('pos').innerHTML+='<small>До точки по лазеру <b style="color:'+(gap>v.limit?'var(--red)':'var(--green)')+'">'+fmt(gap*100,1)+' см</b></small>';
@@ -268,17 +288,17 @@ function paintMap(){
      const rr=horizontal(ref[id],config.z[id])*s;
      if(Number.isFinite(rr))ring(c,x,y,rr,col+'bf',null,1.15,[4,5]);
    }
-   if(!g.fresh)continue;
+   if(!g.fresh||!view.rows.some(row=>row.id===id))continue;
    ring(c,x,y,g.r*s,col+(focus===id?'ff':'d9'),col+(is?'16':'08'),is?2.8:1.55);
  }
  c.globalAlpha=1;
  const orderPins=[24,21,23,22].map(id=>project(points[id]));
  c.beginPath();orderPins.forEach(([x,y],i)=>i?c.lineTo(x,y):c.moveTo(x,y));c.closePath();
  c.fillStyle='#b9ccdc0a';c.fill();c.setLineDash([4,5]);c.strokeStyle='#c2d6e151';c.lineWidth=1;c.stroke();c.setLineDash([]);
- if(fix){
+ if(fix&&!view.holding){
    const a=project(fix);
    for(const id of ids){
-     const g=groups[id];if(!g.fresh||!Number.isFinite(g.r))continue;
+     const g=groups[id];if(!g.fresh||!Number.isFinite(g.r)||!view.rows.some(row=>row.id===id))continue;
      const b=project(points[id]),col=colors[id];
      stroked(c,b,a,focus===id?col:col+'85',focus===id?1.8:1,[3,4]);
      const len=Math.hypot(a[0]-b[0],a[1]-b[1]);
@@ -301,7 +321,7 @@ function paintMap(){
    ring(c,x,y,8.5,'#182115','#c6f476',3);
    const spots=[[0,-36],[0,36],[-59,0],[59,0],[-47,-30],[47,-30]];
    const chosen=spots.find(([i,j])=>x+i>40&&x+i<W-40&&y+j>19&&y+j<H-19&&viewport.pins.every(([,a,b])=>Math.abs(a-x-i)>58||Math.abs(b-y-j)>34));
-   if(chosen) label(c,x+chosen[0],y+chosen[1],'Тэг '+(replay?15:tag??'—'),'#c6f476','#182115',13,26);
+   if(chosen) label(c,x+chosen[0],y+chosen[1],view.holding?'Прошлая':'Тэг '+(shownTag()??'—'),'#c6f476','#182115',13,26);
  }
  if(view.refPoint){
    const [a,b]=project(view.refPoint);
@@ -492,7 +512,7 @@ setInterval(()=>{
  if(cursor>=120000)playing=false;render();
 },100);
 function toggleHold(){
- if(!pausedView)pausedView={t:view.t,rows:buffer.slice()};
+ if(!pausedView)pausedView={t:view.t,rows:buffer.slice(),stream:liveStream,tag};
  else pausedView=null;
  render();
 }
@@ -530,22 +550,32 @@ on('exit',async()=>{
 async function poll(){
  if(closed)return;
  try{
+   const requested=performance.now();
    const r=await fetch('/data?after='+after,{cache:'no-store',signal:AbortSignal.timeout(2500)});
    if(!r.ok)throw Error();
    const j=await r.json();
    if(closed)return;
-   if(run&&run!==j.run){after=0;buffer=[];run=j.run;return}
+   if(run&&run!==j.run){after=0;buffer=[];run=j.run;mode='loading';link='';tag=null;return}
    run=j.run;port=j.port;tag=j.tag;mode=j.status;
    link=j.link||'';wifiIp=j.wifiIp||'';usbPaused=j.usbPaused??(mode==='paused');
    portalSsid=j.portalSsid||'';wifiEnabled=!!j.wifiEnabled;
-   liveTime=j.now;received=performance.now();
-   buffer=buffer.concat(j.samples).filter(x=>x.t>=j.now-120000&&ids.includes(x.id));
+   // Count the local HTTP wait conservatively so a delayed response cannot
+   // rejuvenate a point that already reached its age limit.
+   liveTime=j.now;received=requested;
+   if(link==='wifi'||link==='usb'){
+     const stream=[run,tag,link,link==='wifi'?j.wifiBoot:''].join('/');
+     if(liveStream!==stream){buffer=[];liveStream=stream}
+     const rows=j.samples.filter(s=>s.link===link&&(s.tag==null||s.tag===tag)&&
+       (link!=='wifi'||s.boot===j.wifiBoot)&&ids.includes(s.id));
+     buffer=buffer.concat(rows);
+   }
+   buffer=buffer.filter(x=>x.t>=j.now-120000);
    after=j.seq;
  }catch(e){if(!closed)mode='offline'}
  finally{
    if(!closed){
      if(!replay&&!pausedView)render();else updateButtons();
-     setTimeout(poll,document.hidden?1000:350);
+     setTimeout(poll,document.hidden?1000:190);
    }
  }
 }

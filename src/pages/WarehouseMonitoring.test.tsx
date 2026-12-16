@@ -4,6 +4,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import WarehouseMonitoring from './WarehouseMonitoring';
 import { useAuthStore, DEFAULT_COMPANY_FEATURES } from '@/store/authStore';
 import type { PlanState } from '@/lib/uwb/model';
+// These tests exercise the manual connection. The signed LAN flow lives in
+// WarehouseMonitoring.live.test.tsx and is enabled independently of .env.
+vi.hoisted(() => vi.stubEnv('VITE_SCLAD_LIVE_RANGES', 'false'));
 // Notification polling belongs to the shared header, not the monitoring transport.
 vi.mock('@/hooks/useTaskNotifications', () => ({ useTaskNotifications: () => 0 }));
 const plan={roomId:'room',floorIndex:0,width:20,depth:20,elements:[{id:'w',kind:'wall',label:'Стена',x:0,z:-8,width:12,depth:.2,rotation:0}],updatedAt:'2026-11-12'};

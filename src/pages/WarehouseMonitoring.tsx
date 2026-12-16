@@ -6,7 +6,7 @@ import { useAuthStore } from '@/store/authStore';
 import { usePlannerCamera } from '@/components/warehouse/usePlannerCamera';
 import { emptyLayout, freshRanges, fromDrawing, heatmap, initialPlanKey, locate, parseFrame, planBounds, planChoices, readLayout, toDrawing, trajectorySegments, type Anchor, type Layout, type PlanState, type Sample, type TrackPoint } from '@/lib/uwb/model';
 import { snapshotDrawing } from '@/lib/uwb/drawing';
-import { frameKey, surveyedLayout } from '@/lib/uwb/model';
+import { frameKey, surveyedLayout, stepBenchBatch, visibleBench, type BenchTrack } from '@/lib/uwb/model';
 import { PlanSymbol } from '@/components/warehouse/plannerPrimitives';
 import { wallPolygon } from '@/components/warehouse/plannerGeometry';
 import type { Warehouse2DPlan } from '@/store/warehouseStore';
@@ -29,7 +29,7 @@ function download(name: string, content: string, type = 'application/json') {
 const fmt = (n: number) => n.toLocaleString('ru-RU', { maximumFractionDigits: 2 });
 const time = (at: number) => new Date(at).toLocaleTimeString('ru-RU');
 const placementCoordinate = (n: number, max: number) => Number(Math.max(0, Math.min(max, n)).toFixed(2));
-type LiveRanges = { state: 'waiting' | 'connected' | 'disconnected' | 'unconfigured'; frame: ReturnType<typeof parseFrame> | null };
+type LiveRanges = { state: 'waiting' | 'connected' | 'disconnected' | 'unconfigured'; frame: Sample['frame'] | null; recent?: Sample['recent'] };
 
 const localFeed = import.meta.env.VITE_SCLAD_LIVE_RANGES === 'true';
 const anchorColors: Record<number, string> = {21:'#1f70bc',22:'#bd5810',23:'#7850bd',24:'#0c7a86'};
@@ -43,20 +43,23 @@ function useLiveRanges(token: string | null) {
         if (!token) return;
         const controller = new AbortController();
         let timer: ReturnType<typeof setTimeout>;
+        let period = 180;
         async function refresh() {
             try {
                 const response = await fetch('/api/uwb/ranges', {
                     headers: { Authorization: 'Bearer ' + token },
+                    cache: 'no-store',
                     signal: AbortSignal.any([controller.signal, AbortSignal.timeout(1500)]),
                 });
                 if (!response.ok) throw new Error('UWB API unavailable');
                 const result = await response.json() as LiveRanges;
+                period = result.frame?.boot ? 110 : 180;
                 if (!controller.signal.aborted) setLive(result);
             } catch {
                 if (!controller.signal.aborted) setLive(previous => ({ ...previous, state: 'disconnected' }));
             } finally {
                 if (!controller.signal.aborted) {
-                    timer = setTimeout(refresh, document.hidden ? 1500 : 375);
+                    timer = setTimeout(refresh, document.hidden ? 1500 : period);
                 }
             }
         }
@@ -67,10 +70,11 @@ function useLiveRanges(token: string | null) {
     return live;
 }
 
-function AnchorDistances({ live, now, anchors, place }: {
+function AnchorDistances({ live, now, anchors, place, maxAgeMs = 3000 }: {
     live: LiveRanges;
     now: number;
     anchors?: Anchor[];
+    maxAgeMs?: number;
     place?: (id: number) => void;
 }) {
     const { state, frame } = live;
@@ -86,7 +90,7 @@ function AnchorDistances({ live, now, anchors, place }: {
             <thead><tr><th scope="col">Якорь</th><th scope="col">Расстояние</th><th scope="col">Свежесть</th></tr></thead>
             <tbody>{frame.ranges.map(range => {
                 const age = range.age_ms + Math.max(0, now - (frame.received_at ?? now / 1000) * 1000);
-                const stale = state !== 'connected' || age >= 3000;
+                const stale = state !== 'connected' || age >= maxAgeMs;
                 return <tr key={range.anchor_id}><td style={{color:anchorColor(range.anchor_id),fontWeight:700}}>{range.anchor_id}
                     {place && range.anchor_id <= 44 && !anchors?.some(a => a.id === range.anchor_id) &&
                         <button title="Разместить на плане" aria-label={`Разместить якорь ${range.anchor_id}`} onClick={() => place(range.anchor_id)}><Plus size={14}/></button>}
@@ -188,6 +192,7 @@ function Workspace({ plan, state, scope, live }: {
     const audio = useRef<AudioContext | null>(null);
     const tagId = useRef<number | null>(null), lastFrameTime = useRef<string | null>(null);
     const lastRadio = useRef<number | null>(null), motion = useRef<{
+        stream?: string;
         at: number;
         moveAt: number;
         ranges: {
@@ -213,14 +218,25 @@ function Workspace({ plan, state, scope, live }: {
     const selectedAnchor = layout.anchors.find(a => a.id === selected);
     const benchSweep = localFeed && !!survey && layout.anchors.length === 4 &&
         [21,22,23,24].every(id => layout.anchors.some(a => a.id === id));
-    const ranges = freshRanges(sample, now, benchSweep ? 1500 : 3000), position = locate(layout.anchors, ranges, layout.tagHeight, benchSweep);
+    const lastTrack = useRef<BenchTrack | null>(null);
+    const geometry = useRef({});
+    const originId = plan?.uwbSurvey?.anchors?.find(a=>Math.abs(a.x)<1e-6 && Math.abs(a.z)<1e-6)?.id;
+    const originLabel = originId == null ? 'Начало плана' : 'Начало у №'+originId;
+    const [track, setTrack] = useState<BenchTrack | null>(null);
+    const ranges = freshRanges(sample, now, benchSweep ? 1500 : 3000);
+    const position = benchSweep ? visibleBench(track,sample,now) : locate(layout.anchors, ranges, layout.tagHeight);
+    const held = benchSweep && position && sample && track?.key !== frameKey(sample.frame);
     const placedFresh = ranges.filter(r => layout.anchors.some(a => a.id === r.anchor_id)).length;
     const fit = useCallback(() => { updateCamera({ x: (bounds.minX + bounds.maxX) / 2, y: (bounds.minZ + bounds.maxZ) / 2, scale: Math.max(.5, Math.min((cameraSize.width - 100) / (width + (survey ? .35 : 2)), (cameraSize.height - 90) / (depth + (survey ? .35 : 2)), 220)) }); }, [bounds, width, depth, cameraSize.width, cameraSize.height, updateCamera, survey]);
     useEffect(() => { fit(); }, [fit]);
     useEffect(() => { const id = setInterval(() => setNow(Date.now()), 500); return () => clearInterval(id); }, []);
     useEffect(() => () => { void audio.current?.close(); }, []);
     // Geometry changes invalidate the old route and dwell cells; never blend coordinate frames.
-    useEffect(() => { setPoints([]); lastFrameTime.current = null; motion.current = null; setMoveAt(null); lastRadio.current = null; }, [layout, plan.updatedAt]);
+    useEffect(() => {
+        setPoints([]); lastFrameTime.current = null; motion.current = null; setMoveAt(null);
+        lastRadio.current = null; lastTrack.current = null; setTrack(null);
+        geometry.current = {};
+    }, [layout, plan.updatedAt, benchSweep]);
     useEffect(() => {
         if (!localFeed || !running) return;
         const { frame, state } = live;
@@ -237,7 +253,8 @@ function Workspace({ plan, state, scope, live }: {
         if (tagId.current !== null && tagId.current !== frame.tag_id) resetSource();
         tagId.current = frame.tag_id;
         setConnectionError('');
-        setSample({ frame: { ...frame, ranges: frame.ranges.filter(r => r.m > 0 && r.anchor_id <= 44) }, receivedAt: Date.now() });
+        setSample({ frame: { ...frame, ranges: frame.ranges.filter(r => r.m > 0 && r.anchor_id <= 44) },
+            receivedAt: Date.now(), recent: live.recent });
     }, [live, running, survey, plan.uwbSurvey]);
     useEffect(() => {
         if (!running || localFeed)
@@ -279,10 +296,16 @@ function Workspace({ plan, state, scope, live }: {
         return () => { cancelled = true; controller.abort(); clearTimeout(timer); };
     }, [running, source, authToken]);
     useEffect(() => {
-        if (!sample)
+        if (!sample) {
+            // A transient GET failure hides the marker via visibleBench. Keep
+            // the sequence cursor so that reconnecting cannot replay history.
+            if (benchSweep && running && lastTrack.current?.seqs) return;
+            lastTrack.current = null;
+            setTrack(null);
             return;
+        }
         const key = frameKey(sample.frame);
-        if (key !== null && lastFrameTime.current === key)
+        if (key !== null && lastFrameTime.current === key && !(benchSweep && sample.frame.boot && sample.recent?.length))
             return;
         lastFrameTime.current = key;
         const fresh = freshRanges(sample, sample.receivedAt, benchSweep ? 1500 : 3000);
@@ -290,21 +313,41 @@ function Workspace({ plan, state, scope, live }: {
             const bridgeAge = sample.frame.received_at === undefined ? 0 : Math.max(0, sample.receivedAt - sample.frame.received_at * 1000);
             lastRadio.current = sample.receivedAt - bridgeAge - Math.min(...fresh.map(r => r.age_ms));
         }
-        const p = locate(layout.anchors, fresh, layout.tagHeight, benchSweep);
-        if (!p) {
+        const updates = benchSweep ? stepBenchBatch(layout.anchors,layout.tagHeight,sample,lastTrack.current,geometry.current) : [];
+        const p = benchSweep ? null : locate(layout.anchors, fresh, layout.tagHeight);
+        if (!updates.length && !p) {
             // A partial sweep gives no evidence that a stationary tag moved.
             if (benchSweep && motion.current && sample.receivedAt - motion.current.at <= 4000) return;
             motion.current = null;
             setMoveAt(null);
             return;
         }
-        const used = fresh.filter(r => layout.anchors.some(a => a.id === r.anchor_id)), prev = motion.current;
-        const changed = !prev || sample.receivedAt - prev.at > 4000 || prev.ranges.length !== used.length || used.some(r => { const before = prev.ranges.find(v => v.anchor_id === r.anchor_id); return !before || Math.abs(before.m - r.m) > .35; });
-        const moved = changed ? sample.receivedAt : prev!.moveAt;
-        motion.current = { at: sample.receivedAt, moveAt: moved, ranges: changed ? used : prev!.ranges };
-        setMoveAt(moved);
-        setPoints(all => [...all, { ...p, at: sample.receivedAt }].slice(-3600));
-    }, [sample, layout, benchSweep]);
+        const record = (at:number, used:Sample['frame']['ranges'], stream?:string, excludedAnchor?:number) => {
+            const prev = motion.current;
+            const changed = !prev || stream !== prev.stream || at - prev.at > 4000 ||
+                prev.ranges.length !== used.length || used.some(r => {
+                    // An isolated range jump alone must not restart the stillness timer.
+                    if (r.anchor_id === excludedAnchor) return false;
+                    const before = prev.ranges.find(v => v.anchor_id === r.anchor_id);
+                    return !before || Math.abs(before.m - r.m) > .35;
+                });
+            motion.current = { at, stream, moveAt: changed ? at : prev!.moveAt, ranges: changed ? used : prev!.ranges };
+        };
+        const added: TrackPoint[] = [];
+        if (p) {
+            record(sample.receivedAt,fresh.filter(r => layout.anchors.some(a => a.id === r.anchor_id)));
+            added.push({...p,at:sample.receivedAt});
+        }
+        for (const {track,ranges} of updates) {
+            record(track.point.at,ranges,track.filter.stream,track.point.excludedAnchor);
+            lastRadio.current = Math.max(lastRadio.current ?? 0, track.point.at);
+            added.push(track.point);
+        }
+        const last = updates.at(-1)?.track;
+        if (last) {lastTrack.current = last; setTrack(last);}
+        setMoveAt(motion.current!.moveAt);
+        setPoints(all => [...all, ...added].slice(-3600));
+    }, [sample, layout, benchSweep, plan.updatedAt, running]);
     const disconnected = running && !!connectionError;
     const signalLost = running && !disconnected && now - (lastRadio.current ?? startedAt) > layout.signalSeconds * 1000;
     const still = running && !!position && !disconnected && moveAt !== null && now - moveAt >= layout.stillSeconds * 1000;
@@ -318,7 +361,7 @@ function Workspace({ plan, state, scope, live }: {
         return; const oscillator = ctx.createOscillator(), gain = ctx.createGain(); gain.gain.value = .08; oscillator.frequency.value = 660; oscillator.connect(gain); gain.connect(ctx.destination); oscillator.start(); oscillator.stop(ctx.currentTime + .15); }; beep(); const timer = setInterval(beep, 15000); return () => clearInterval(timer); }, [sound, alarm, ack]);
     const heat = useMemo(() => heatmap(points), [points]), heatMax = Math.max(1, ...heat.map(h => h.seconds));
     const segments = useMemo(() => trajectorySegments(points), [points]);
-    function resetSource() { lastFrameTime.current = null; tagId.current = null; setSample(null); lastRadio.current = null; motion.current = null; setMoveAt(null); setPoints([]); setStartedAt(Date.now()); setConnectionError(''); setEvents([]); setAck(''); }
+    function resetSource() { geometry.current = {}; lastTrack.current = null; setTrack(null); lastFrameTime.current = null; tagId.current = null; setSample(null); lastRadio.current = null; motion.current = null; setMoveAt(null); setPoints([]); setStartedAt(Date.now()); setConnectionError(''); setEvents([]); setAck(''); }
     function start() { if (localFeed) { resetSource(); setRunning(true); setNotice(''); return; } try {
         const url = new URL(builtinUwb && !source.includes('://') ? 'http://' + source.trim() : source);
         if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password)
@@ -393,7 +436,7 @@ function Workspace({ plan, state, scope, live }: {
         resetSource();
         tagId.current = frame.tag_id;
         setSample({ frame, receivedAt: Date.now() });
-        setNotice('Открыт один снимок расстояний, это не живой поток. Свежесть снимка истекает через 3 секунды.');
+        setNotice('Открыт один снимок расстояний. Срок действия замеров до ' + (benchSweep ? '1,5 с.' : '3 с.'));
     }
     catch (e) {
         setNotice(e instanceof Error ? e.message : 'Неверный JSON');
@@ -402,7 +445,7 @@ function Workspace({ plan, state, scope, live }: {
     {(notice || storageError) && <div className="uwb-notice" role="status">{storageError || notice}<button onClick={() => { setNotice(''); setStorageError(''); }} aria-label="Закрыть уведомление"><X size={16}/></button></div>}
     <div className={survey ? 'uwb-workspace uwb-survey' : 'uwb-workspace'}>
       <div className="uwb-rail">
-      {localFeed && <AnchorDistances live={live} now={now} anchors={layout.anchors} place={id => {
+      {localFeed && <AnchorDistances live={live} now={now} maxAgeMs={benchSweep ? 1500 : 3000} anchors={layout.anchors} place={id => {
           setAnchorId(String(id));
           setPlacing(true);
           svgRef.current?.scrollIntoView({ block: 'nearest' });
@@ -424,7 +467,7 @@ function Workspace({ plan, state, scope, live }: {
                 if (Number.isFinite(next) && next>=0 && next<=limit) updateAnchor(selectedAnchor.id,{[axis]:next});
               }}/></label>;
           })}</div></section>}
-        {selectedAnchor && <p className="uwb-caption">{survey ? 'X вправо, Z вниз от исходного положения №24. Высоты отсчитываются от плоскости антенн.' : 'X вправо, Y вверх от нижнего левого угла. Z задаёт высоту.'}</p>}
+        {selectedAnchor && <p className="uwb-caption">{survey ? originLabel+'. X вправо, Z вниз. Высоты отсчитываются от плоскости антенн.' : 'X вправо, Y вверх от нижнего левого угла. Z задаёт высоту.'}</p>}
         <div className="uwb-file-actions"><button onClick={() => download('open-factory-anchors.json', JSON.stringify({ version: 1, roomId: plan.roomId, floorIndex: plan.floorIndex, width, depth, origin, layout }, null, 2))}><Download size={15}/>Экспорт</button><button onClick={() => fileLayout.current?.click()}><Upload size={15}/>Импорт</button><input ref={fileLayout} type="file" accept=".json,application/json" hidden onChange={e => { void importLayout(e.target.files?.[0]); e.target.value = ''; }}/></div>
       </aside>
       </div>
@@ -433,9 +476,12 @@ function Workspace({ plan, state, scope, live }: {
         <h2>{survey ? 'Метка '+(sample?.frame.tag_id ?? plan.uwbSurvey?.tagId) : 'План и устройства'}</h2>
         {survey && position && (() => {
           const p = toDrawing(position.x, position.y, bounds);
-          return <span className="uwb-survey-position" data-x={p.x} data-z={p.z}>
+          return <span className="uwb-survey-position" data-held={held || undefined} data-x={p.x} data-z={p.z}>
             <span>X <b>{fmt(p.x)}</b> м</span><span>Z <b>{fmt(p.z)}</b> м</span>
-            <span>{position.anchors} из {layout.anchors.length} якорей</span>
+            <span>{held ? 'Последняя точка · жду замеры' : position.excludedAnchor != null
+              ? `По 3 якорям · скачок №${position.excludedAnchor}`
+              : position.geometryAdjusted ? 'Приблизительно · устойчивое расхождение'
+              : `${position.anchors} из ${layout.anchors.length} якорей`}</span>
           </span>;
         })()}
       </div><button className="uwb-button" onClick={() => setSettings(!settings)} aria-expanded={settings}><Settings2 size={16}/>Подключение</button></div>
@@ -465,11 +511,11 @@ function Workspace({ plan, state, scope, live }: {
           </svg>
           <div className="uwb-map-hint">{placing ? `Нажмите на плане в месте установки якоря №${anchorId}` : survey ? 'Рамка зоны измерений' : ''}</div><div className="uwb-zoom"><button onClick={() => camera.zoomAt(1 / 1.2)} aria-label="Уменьшить"><Minus size={17}/></button><button onClick={fit} aria-label="Показать весь план"><Maximize2 size={17}/></button><button onClick={() => camera.zoomAt(1.2)} aria-label="Увеличить"><Plus size={17}/></button></div>
           {!position && <div className="uwb-map-status"><Crosshair size={17}/>{!running && !sample ? 'Подключите источник в настройках' : benchSweep ? (placedFresh < 4 ? `Жду замеры одного цикла · ${placedFresh} из 4` : 'Замеры не согласуются. Жду следующего цикла') : placedFresh < 3 ? `Для маршрута · ${placedFresh} из 3 якорей на плане со свежим замером` : 'Разместите якоря не на одной прямой'}</div>}
-        </div><div className="uwb-map-bottom"><span>{survey ? 'Начало у №24 · X вправо · Z вниз' : <>● Якорь <span className="uwb-tag-dot">●</span> Метка</>}</span>{survey && <button className="uwb-clear-trail" disabled={!points.length} onClick={() => setPoints([])}>Очистить след</button>}<span>{layer === 'trajectory' ? `Точек маршрута · ${points.length}` : 'Цвет — время пребывания · ячейка 0,5 × 0,5 м'}</span></div>
+        </div><div className="uwb-map-bottom"><span>{survey ? originLabel+' · X вправо · Z вниз' : <>● Якорь <span className="uwb-tag-dot">●</span> Метка</>}</span>{survey && <button className="uwb-clear-trail" disabled={!points.length} onClick={() => setPoints([])}>Очистить след</button>}<span>{layer === 'trajectory' ? `Точек маршрута · ${points.length}` : 'Цвет — время пребывания · ячейка 0,5 × 0,5 м'}</span></div>
       </section>
       <details className="uwb-panel uwb-inspector"><summary>Наблюдение<span className={`uwb-pill ${position ? 'uwb-pill--live' : ''}`}>{position ? (position.approximate ? 'Приблизительная позиция' : 'Позиция рассчитана') : 'Координаты недоступны'}</span>{alarm && <strong>{alarm}</strong>}</summary>
         <dl className="uwb-metrics"><div><dt>{survey ? 'X / Z' : 'X / Y'}</dt><dd>{position ? `${fmt(survey ? bounds.minX+position.x : position.x)} / ${fmt(survey ? bounds.maxZ-position.y : position.y)} м` : '—'}</dd></div><div><dt>Высота метки</dt><dd>{fmt(layout.tagHeight)} м</dd></div><div><dt>RMS-невязка</dt><dd>{position ? `${fmt(position.rms)} м` : '—'}</dd></div><div><dt>Последний ответ</dt><dd>{sample ? time(sample.receivedAt) : '—'}</dd></div><div><dt>Прошивка</dt><dd>{sample?.frame.firmware ?? '—'}</dd></div></dl>
-        {position && <p className="uwb-caption">{survey && 'Положение дано в метрах от исходной точки №24. '}RMS показывает согласованность расстояний.</p>}{position && (position.x < 0 || position.x > width || position.y < 0 || position.y > depth) && <p className="uwb-notice">Расчётная позиция вне плана. Маркер показан у края, численные координаты сохранены.</p>}
+        {position && <p className="uwb-caption">{survey && originLabel+'. Координаты в метрах. '}RMS показывает согласованность расстояний.{position.maxResidual != null && ` Наибольшая невязка радиуса ${fmt(position.maxResidual*100)} см.`}</p>}{position && (position.x < 0 || position.x > width || position.y < 0 || position.y > depth) && <p className="uwb-notice">Расчётная позиция вне плана. Маркер показан у края, численные координаты сохранены.</p>}
         <section className="uwb-observation"><p className="uwb-muted">{running ? 'Пока эта страница открыта' : 'Запустите получение данных'}</p>{alarm ? <div className="uwb-alarm" role="alert">{alarm}{ack !== alarm && <button className="uwb-button" onClick={() => setAck(alarm)}>Подтвердить</button>}</div> : <p className="uwb-caption">{running ? 'Активных предупреждений нет' : 'Наблюдение остановлено'}</p>}<label className="uwb-checkbox"><input type="checkbox" checked={sound} onChange={async (e) => { const enabled = e.target.checked; if (enabled) {
         try {
             audio.current ??= new AudioContext();
