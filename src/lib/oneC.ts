@@ -111,10 +111,30 @@ function normalizeOneCId(id: string) {
   return String(id || '').trim().toLowerCase();
 }
 
+export function normalizeOneCCode(code?: string | null): string {
+  const clean = normalizeOneCId(code ?? '');
+  return /^\d+$/.test(clean) ? clean.replace(/^0+(?=\d)/, '') : clean;
+}
+
 export function findOneCProduct(products: Record<string, OneCProduct>, id: string): OneCProduct | null {
   const cleanId = String(id || '').trim();
   if (!cleanId) return null;
   if (products[cleanId]) return products[cleanId];
   const normalizedId = normalizeOneCId(cleanId);
-  return Object.entries(products).find(([key, product]) => normalizeOneCId(key) === normalizedId || normalizeOneCId(product.id) === normalizedId)?.[1] || null;
+  const entries = Object.entries(products);
+  const exactId = entries.find(([key, product]) => normalizeOneCId(key) === normalizedId || normalizeOneCId(product.id) === normalizedId);
+  if (exactId) return exactId[1];
+
+  const exactCodes = new Map<string, OneCProduct>();
+  const normalizedCodes = new Map<string, OneCProduct>();
+  const code = normalizeOneCCode(normalizedId);
+  const numeric = /^\d+$/.test(code);
+  for (const [, product] of entries) {
+    if (normalizeOneCId(product.code ?? '') === normalizedId) exactCodes.set(product.id, product);
+    if (numeric && [product.code, product.id].some(value => normalizeOneCCode(value) === code)) {
+      normalizedCodes.set(product.id, product);
+    }
+  }
+  const matches = exactCodes.size ? exactCodes : normalizedCodes;
+  return matches.size === 1 ? matches.values().next().value ?? null : null;
 }

@@ -5,6 +5,7 @@ import { getShelfLevelY, useWarehouseStore } from '@/store/warehouseStore';
 import { Input } from '@/components/ui/input';
 import { Search, MapPin } from 'lucide-react';
 import { toast } from 'sonner';
+import { normalizeOneCCode } from '@/lib/oneC';
 
 export interface ItemSearchHit {
   objectType?: 'item' | 'box';
@@ -79,17 +80,20 @@ export const ItemSearch = ({ onPicked }: { onPicked?: () => void } = {}) => {
     }
 
     const lower = query.toLowerCase();
+    const numericCode = /^\d+$/.test(lower) ? normalizeOneCCode(lower) : null;
+    const matchesOneC = (value?: string | null) => numericCode === null
+      ? normalizeSearchValue(value).includes(lower)
+      : normalizeOneCCode(value) === numericCode;
     const localItemHits: ItemSearchHit[] = items
       .filter((item) => {
         const itemName = normalizeSearchValue(item.name);
         const itemId = normalizeSearchValue(item.id);
         const description = normalizeSearchValue(item.description);
-        const oneCId = normalizeSearchValue(item.oneCId);
         return (
           itemName.includes(lower) ||
           itemId.includes(lower) ||
           description.includes(lower) ||
-          oneCId.includes(lower)
+          matchesOneC(item.oneCId)
         );
       })
       .map((item) => {
@@ -121,7 +125,7 @@ export const ItemSearch = ({ onPicked }: { onPicked?: () => void } = {}) => {
       .filter((box) =>
         normalizeSearchValue(box.name).includes(lower) ||
         normalizeSearchValue(box.id).includes(lower) ||
-        normalizeSearchValue(box.oneCId).includes(lower),
+        matchesOneC(box.oneCId),
       )
       .map((box) => {
         const shelf = box.shelfId ? shelves.find((s) => s.id === box.shelfId) : undefined;

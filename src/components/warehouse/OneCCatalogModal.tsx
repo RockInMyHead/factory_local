@@ -3,7 +3,7 @@ import { AlertCircle, Barcode, CheckSquare2, Database, Filter, Loader2, Printer,
 import { toast } from 'sonner';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
-import { fetchOneCCatalog, type OneCProduct } from '@/lib/oneC';
+import { fetchOneCCatalog, normalizeOneCCode, type OneCProduct } from '@/lib/oneC';
 import { printBarcodeLabels, type BarcodeLabel } from '@/lib/barcodePrint';
 import { useAuthStore } from '@/store/authStore';
 
@@ -54,10 +54,14 @@ export const OneCCatalogModal = ({ open, onOpenChange, onOpenPrinter }: OneCCata
 
   const filtered = useMemo(() => {
     const needle = query.trim().toLocaleLowerCase('ru');
+    const numericCode = /^\d+$/.test(needle) ? normalizeOneCCode(needle) : null;
     const min = quantityMin === '' ? null : Number(quantityMin);
     const max = quantityMax === '' ? null : Number(quantityMax);
     return products.filter((product) => {
-      const matchesText = !needle || [product.id, product.code, product.article, product.name, product.description, product.supplier, ...(product.barcodes || []).map((barcode) => barcode.value)]
+      const matchesCode = numericCode !== null && [product.id, product.code].some(value => normalizeOneCCode(value) === numericCode);
+      const matchesText = !needle || matchesCode || [
+        ...(numericCode === null ? [product.id, product.code] : []),
+        product.article, product.name, product.description, product.supplier, ...(product.barcodes || []).map((barcode) => barcode.value)]
         .some((value) => String(value || '').toLocaleLowerCase('ru').includes(needle));
       const quantity = Number(product.quantity ?? 0);
       const productDate = dateKey(product.date);

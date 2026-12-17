@@ -152,9 +152,10 @@ export const AddItemQrDialog = () => {
     const timer = window.setTimeout(() => {
       const lookupProduct = async () => {
         const catalog = await fetchOneCCatalog(useAuthStore.getState().token).catch(() => null);
-        const catalogProduct = catalog?.products.find(
-          (product) => product.id.toLowerCase() === oneCId.toLowerCase(),
-        ) ?? null;
+        const catalogProduct = findOneCProduct(
+          Object.fromEntries((catalog?.products ?? []).map(product => [product.id, product])),
+          oneCId,
+        );
         if (catalogProduct || !oneCEnabled || cancelled) {
           return {
             enabled: catalog?.enabled ?? true,
