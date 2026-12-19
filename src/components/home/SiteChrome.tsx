@@ -1,3 +1,4 @@
+import { localWarehouse } from '@/lib/localWarehouse';
 import { BrandIcon } from '@/components/product/BrandIcon';
 import { Link } from 'react-router-dom';
 import { Send } from 'lucide-react';
@@ -31,6 +32,7 @@ export function SiteHeader() {
 }
 
 export function SiteFooter() {
+  if (localWarehouse) return null;
   return (
     <footer id="contacts" className="home-footer">
       <div className="home-footer__main">

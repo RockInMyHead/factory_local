@@ -1,3 +1,5 @@
+import { localWarehouse } from '@/lib/localWarehouse';
+import { QuickPrinterSettings } from './QuickPrinterSettings';
 import { printerErrorMessage } from '@/lib/qrExport';
 import { useMemo, useState } from 'react';
 import { Cable, Check, Download, Loader2, MonitorDown, Printer, Usb, Wifi, XCircle } from 'lucide-react';
@@ -45,7 +47,10 @@ interface PrinterConnectModalProps {
   onOpenChange: (open: boolean) => void;
 }
 
-export const PrinterConnectModal = ({ open, onOpenChange }: PrinterConnectModalProps) => {
+export const PrinterConnectModal = (props: PrinterConnectModalProps) => localWarehouse
+  ? <QuickPrinterSettings {...props}/> : <LegacyPrinterConnectModal {...props}/>;
+
+const LegacyPrinterConnectModal = ({ open, onOpenChange }: PrinterConnectModalProps) => {
   const [loading, setLoading] = useState(false);
   const [printing, setPrinting] = useState(false);
   const [error, setError] = useState('');

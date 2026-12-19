@@ -1,3 +1,4 @@
+import { activeTiers } from '@/store/shelfLevels';
 import { useEffect, useState } from "react";
 import {
   buildShelfItemTargetId,
@@ -19,13 +20,15 @@ export function CellPlacement() {
     type = useWarehouseStore((s) => s.selectedObjectType),
     canEdit = useCanEditWarehouse();
   const [shelfId, setShelfId] = useState(""),
-    [level, setLevel] = useState(0),
+    [requestedLevel, setLevel] = useState(0),
     [slot, setSlot] = useState(0),
     [moving, setMoving] = useState(false);
   useEffect(() => {
     setMoving(false);
   }, [selected]);
   const s = shelves.find((s) => s.id === (shelfId || shelves[0]?.id));
+  const levels = s ? activeTiers(s) : [];
+  const level = levels.includes(requestedLevel) ? requestedLevel : levels[0] ?? 0;
   const match =
     type === "shelfSlot"
       ? /^shelf-slot:(.+):(\d+):(\d+)$/.exec(selected || "")
@@ -89,7 +92,7 @@ export function CellPlacement() {
                 setSlot(0);
               }}
             >
-              {Array.from({ length: s.beamTiers }, (_, i) => (
+              {levels.map(i => (
                 <option key={i} value={i}>
                   {i + 1}
                 </option>

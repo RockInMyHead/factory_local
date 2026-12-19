@@ -1,3 +1,4 @@
+import { activatePrintAccount, clearPrintAccount, keepUnassignedTemplatesLocal } from '@/lib/printAccount.js';
 import type { ProductStatus } from '@/lib/product';
 import { create } from 'zustand';
 
@@ -25,6 +26,8 @@ function persistAuthToken(token: string) {
 }
 
 function clearAuthToken() {
+  keepUnassignedTemplatesLocal();
+  clearPrintAccount();
   localStorage.removeItem(TOKEN_KEY);
   document.cookie = `${TOKEN_KEY}=; Max-Age=0; Path=/; SameSite=Lax`;
 }
@@ -180,7 +183,9 @@ export const useAuthStore = create<AuthState>((set) => ({
         set({ error: data.error || 'Ошибка входа' });
         return false;
       }
+      keepUnassignedTemplatesLocal();
       persistAuthToken(data.token);
+      await activatePrintAccount(data.user, data.token).catch(console.error);
       set({ token: data.token, user: data.user, ready: true });
       return 'ok';
     } catch {
@@ -206,7 +211,9 @@ export const useAuthStore = create<AuthState>((set) => ({
         set({ error: data.error || 'Неверный код' });
         return false;
       }
+      keepUnassignedTemplatesLocal();
       persistAuthToken(data.token);
+      await activatePrintAccount(data.user, data.token).catch(console.error);
       set({ token: data.token, user: data.user, ready: true });
       return true;
     } catch {
@@ -253,6 +260,8 @@ export const useAuthStore = create<AuthState>((set) => ({
         if (!res.ok) throw new Error('unauthorized');
         const data = (await res.json()) as { token?: string; user: AuthUser };
         if (data.token) persistAuthToken(data.token);
+        await activatePrintAccount(data.user, data.token || token, true).catch(console.error);
+        if (useAuthStore.getState().token !== token) return;
         set({ token: data.token || token, user: data.user, ready: true });
       } catch {
         clearAuthToken();

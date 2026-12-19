@@ -1,3 +1,4 @@
+import { localWarehouse } from '@/lib/localWarehouse';
 import { BrandIcon } from '@/components/product/BrandIcon';
 import { useState, type ReactNode } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
@@ -43,6 +44,7 @@ export function WarehouseHeader({ children, viewMode = '3d', onToggleView, onCre
     { to: '/employees/tree', label: 'Структура команды', visible: canUser(user, 'manage_employees') },
     { to: '/warehouse-tables', label: 'Таблицы склада', visible: user?.role !== 'employee' },
     { to: '/constructor', icon: 'printer' as const, label: 'Конструктор этикеток', visible: true },
+    { to: '/virtual-warehouse', icon: 'printer' as const, label: 'Виртуальный склад', visible: import.meta.env.VITE_SCLAD_TSD === 'true' },
     { to: '/tsd', icon: 'integrations' as const, label: 'Подключение ТСД', visible: import.meta.env.VITE_SCLAD_TSD === 'true' },
     { to: '/monitoring', icon: 'tracking' as const, label: 'Мониторинг сотрудников', visible: true },
     { to: '/ai-connections', icon: 'integrations' as const, label: 'Подключения ИИ', visible: true },
@@ -51,11 +53,11 @@ export function WarehouseHeader({ children, viewMode = '3d', onToggleView, onCre
     { to: '/app/import', label: 'Импорт товаров', visible: user?.role !== 'employee' },
     {
       icon: 'integrations' as const,
-      to: companyHasFeature(user, 'oneCIntegration') ? '/app?onec=1' : '/app/pricing?request=1c',
-      label: companyHasFeature(user, 'oneCIntegration') ? 'Номенклатура 1С' : 'Подключить 1С',
-      visible: user?.role !== 'employee',
+      to: localWarehouse || companyHasFeature(user, 'oneCIntegration') ? '/app?onec=1' : '/app/pricing?request=1c',
+      label: localWarehouse || companyHasFeature(user, 'oneCIntegration') ? 'Номенклатура 1С' : 'Подключить 1С',
+      visible: user?.role !== 'employee' && (!localWarehouse || companyHasFeature(user, 'oneCIntegration')),
     },
-    { to: '/app/pricing', label: 'Тарифы', visible: true },
+    ...(!localWarehouse ? [{ to: '/app/pricing', label: 'Тарифы', visible: true }] : []),
   ].filter(link => link.visible);
   const menuLinks = links.map(link => <DropdownMenuItem key={link.to} asChild><Link to={link.to}>{link.icon && <BrandIcon name={link.icon} />}{link.label}</Link></DropdownMenuItem>);
 

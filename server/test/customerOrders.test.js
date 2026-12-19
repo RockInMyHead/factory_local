@@ -6,6 +6,9 @@ import { initProductionSchema, createProductionProduct, createProductionDemand, 
 import { saveWorkCenter } from '../src/productionCapacity.js';
 import { createCustomerOrder, updateCustomerOrder, getCustomerOrder, listCustomerOrders, confirmCustomerOrder, cancelCustomerOrder, previewCustomerOrderLines } from '../src/customerOrders.js';
 
+// Planning fixtures use fixed November and December 2026 due dates.
+test.beforeEach(t => t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-11-15T12:00:00Z') }));
+
 function fixture(t) {
   const db = new Database(':memory:'); t.after(() => db.close());
   db.exec(`CREATE TABLE companies(id INTEGER PRIMARY KEY,name TEXT); INSERT INTO companies VALUES(1,'A'),(2,'B');

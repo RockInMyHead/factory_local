@@ -1,3 +1,4 @@
+import { localWarehouse } from '@/lib/localWarehouse';
 import { BrandIcon } from '@/components/product/BrandIcon';
 import integrationDialogImage from '@/assets/integration-dialog.webp';
 import { CreditCard, FileSpreadsheet, MousePointer2, Pencil } from 'lucide-react';
@@ -96,6 +97,7 @@ export function ProductExperience({ hasPaidPlan, viewMode, hideStatusBar = false
         navigate("/app?onec=1");
         return;
       }
+      if (localWarehouse) return;
       setFeature(f);
       trackProduct("upsell_shown", { feature: f });
     };
@@ -196,10 +198,11 @@ export function ProductExperience({ hasPaidPlan, viewMode, hideStatusBar = false
       if (!s.shelves[0]) toast.info("Сначала поставьте стеллаж");
       else {
         const shelf=s.shelves[0];let target=[0,0];let found=false;
-        for(let level=0;level<shelf.beamTiers&&!found;level++)for(let slot=0;slot<getShelfLevelSlotCount(shelf,level);slot++) {
+        for(let level=0;level<shelf.beamTiers&&!found;level++)if(!shelf.removedLevels?.includes(level))for(let slot=0;slot<getShelfLevelSlotCount(shelf,level);slot++) {
           const occupied=s.items.some(i=>i.shelfId===shelf.id&&(i.shelfLevel??0)===level&&(i.shelfSlot??0)===slot)||s.pallets.some(p=>p.shelfId===shelf.id&&p.shelfLevel===level&&p.position===slot)||s.boxes.some(b=>b.shelfId===shelf.id&&b.shelfLevel===level&&b.position===slot);
           if(!occupied){target=[level,slot];found=true;break;}
         }
+        if (!found) return toast.info("Нет свободных ячеек на стеллаже");
         s.openAddItemDialog(`shelf:${encodeURIComponent(shelf.id)}:${target[0]}:${target[1]}`);
       }
     }
@@ -247,7 +250,7 @@ export function ProductExperience({ hasPaidPlan, viewMode, hideStatusBar = false
 
   return (
     <>
-      {!hasPaidPlan && !hideStatusBar && (
+      {!localWarehouse && !hasPaidPlan && !hideStatusBar && (
         <div className="product-status" ref={statusBarRef}>
           <SaveIndicator />
           <nav className="product-status__actions" aria-label="Управление складом">
@@ -302,7 +305,7 @@ export function ProductExperience({ hasPaidPlan, viewMode, hideStatusBar = false
             )}
         </div>
       )}
-      {!hasPaidPlan && status?.managed && !naming && !o?.hidden && !infoOpen && (
+      {!localWarehouse && !hasPaidPlan && status?.managed && !naming && !o?.hidden && !infoOpen && (
         <aside className="product-onboarding" aria-label="Первые шаги">
           <div className="flex justify-between gap-3">
             <button onClick={() => patch({ collapsed: !o?.collapsed })}>
@@ -464,6 +467,7 @@ export function UpsellDialog({
   feature: string;
   onClose: () => void;
 }) {
+  if (localWarehouse) return null;
   const alreadyHasOneC =
     feature === "oneCIntegration" &&
     companyHasFeature(useAuthStore.getState().user, "oneCIntegration");

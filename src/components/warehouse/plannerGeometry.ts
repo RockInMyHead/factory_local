@@ -287,7 +287,7 @@ export function inside(point: Point, polygon: Point[]) {
   return yes;
 }
 
-export type PlanRoom = { id: string; points: Point[]; area: number; center: Point; height: number };
+export type PlanRoom = { id: string; wallIds: string[]; points: Point[]; area: number; center: Point; height: number };
 /** Planar half-edge traversal: split crossings/T junctions, then find bounded faces. */
 export function findRooms(elements: Element[]): PlanRoom[] {
   const walls = elements.filter(w => w.kind === 'wall' && w.width > EPS);
@@ -304,6 +304,7 @@ export function findRooms(elements: Element[]): PlanRoom[] {
   const vertices = new Map<string, Point>();
   const adjacency = new Map<string, Set<string>>();
   const widths = new Map<string, number>();
+  const boundaryWalls = new Map<string, Set<string>>();
   walls.forEach((wall, i) => {
     const [a] = endpoints(wall);
     const points = [...new Map(splits[i].map(p => [key(p), p])).values()].sort((p, q) => distance(a, p) - distance(a, q));
@@ -312,6 +313,10 @@ export function findRooms(elements: Element[]): PlanRoom[] {
       const p = key(points[j - 1]), q = key(points[j]);
       adjacency.get(p)!.add(q); adjacency.get(q)!.add(p);
       widths.set(`${p}|${q}`, wall.depth); widths.set(`${q}|${p}`, wall.depth);
+      const ids = boundaryWalls.get(`${p}|${q}`) ?? new Set<string>();
+      ids.add(wall.id);
+      boundaryWalls.set(`${p}|${q}`, ids);
+      boundaryWalls.set(`${q}|${p}`, ids);
     }
   });
   const neighbours = new Map([...adjacency].map(([v, ns]) => {
@@ -366,7 +371,10 @@ export function findRooms(elements: Element[]): PlanRoom[] {
         if (clearance > best) { best = clearance; center = p; }
       }
     }
-    rooms.push({ id: [...face].sort().join('|'), points, area, center, height: walls[0]?.height ?? 2.7 });
+    const wallIds = [...new Set(face.flatMap((vertex, index) =>
+      [...(boundaryWalls.get(`${vertex}|${face[(index + 1) % face.length]}`) ?? [])],
+    ))].sort();
+    rooms.push({ id: [...face].sort().join('|'), wallIds, points, area, center, height: walls[0]?.height ?? 2.7 });
   }
   return rooms;
 }

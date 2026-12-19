@@ -23,12 +23,24 @@ async function initialize() {
     await db.query('SET search_path TO ' + namespace);
     await db.query("SET TIME ZONE 'UTC'");
     await db.query('CREATE TABLE IF NOT EXISTS sclad_migrations (version integer primary key)');
-    const migrations = { main: ['main.sql', 'product-state.sql', 'tracking-height.sql'], audit: ['audit.sql'], memory: [] }[schema];
+    const migrations = {
+      main: [
+        ['main.sql'], ['product-state.sql'], ['print-templates.sql'],
+        ['virtual-labels.sql'], ['virtual-label-specs.sql'],
+        // Migration 3 created either the print table (local) or the height column (GitHub).
+        // Reconcile both histories transactionally with idempotent SQL.
+        ['tracking-height.sql', 'print-templates.sql'],
+      ],
+      audit: [['audit.sql']],
+      memory: [],
+    }[schema];
     const applied = new Set((await db.query('SELECT version FROM sclad_migrations')).rows.map(row => row.version));
-    for (const [index, filename] of migrations.entries()) {
+    for (const [index, scripts] of migrations.entries()) {
       const version = index + 1;
       if (applied.has(version)) continue;
-      await db.query(await readFile(new URL(filename, import.meta.url), 'utf8'));
+      for (const script of scripts) {
+        await db.query(await readFile(new URL(script, import.meta.url), 'utf8'));
+      }
       await db.query('INSERT INTO sclad_migrations VALUES ($1)', [version]);
     }
     const identities = await db.query("SELECT table_name FROM information_schema.columns WHERE table_schema=current_schema() AND column_name='id' AND is_identity='YES'");
@@ -54,7 +66,7 @@ function convert(source, args, method) {
     .replace(/date\(timestamp \/ 1000, 'unixepoch', '\+3 hours'\)/ig, "to_char(to_timestamp(timestamp / 1000.0) AT TIME ZONE 'Europe/Moscow', 'YYYY-MM-DD')")
     .replace(/sum\((event\s*(?:<>|=)\s*'signup_completed')\)/ig, 'sum(($1)::integer)')
     .replace(/\bMAX\(0\s*,/ig, 'GREATEST(0,')
-    .replace(/\bLIKE\b/ig, 'ILIKE')
+    .replace(/\bLIKE\b/ig, /^CREATE\s/i.test(sql) ? 'LIKE' : 'ILIKE')
     .replace(/\bAS (\w+)/ig, (original, alias) => /[a-z][A-Z]/.test(alias) ? 'AS "' + alias + '"' : original);
   if (/^INSERT OR IGNORE/i.test(sql)) sql = sql.replace(/^INSERT OR IGNORE/i, 'INSERT') + ' ON CONFLICT DO NOTHING';
   const table = sql.match(/^INSERT\s+INTO\s+(\w+)/i)?.[1];

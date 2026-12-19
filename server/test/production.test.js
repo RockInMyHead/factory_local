@@ -58,6 +58,9 @@ test('nested semi-finished BOM expands once and rejects a cycle without losing t
   db.close();
 });
 
+// Planning fixtures use fixed November and December 2026 due dates.
+test.beforeEach(t => t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-11-15T12:00:00Z') }));
+
 function createDb() {
   const db = new Database(':memory:');
   db.exec(`

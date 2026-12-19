@@ -1,3 +1,4 @@
+import { localWarehouse } from '@/lib/localWarehouse';
 import { useEffect, useRef, type ReactNode } from 'react';
 import { Link, NavLink, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useAuthStore } from '@/store/authStore';
@@ -5,13 +6,14 @@ import homeLogo from '@/assets/home-logo.jpg';
 import { ArrowUpRight, LogOut } from 'lucide-react';
 import './AdminLayout.css';
 
-export const adminPages = [
+const allPages = [
   ['overview', 'Обзор'], ['warehouses', 'Склады'], ['companies', 'Создать компанию'],
-  ['users', 'Пользователи'], ['product', 'Подписки'], ['proposal-requests', 'Заявки'], ['support', 'Поддержка'],
+  ['users', 'Пользователи'], ...(!localWarehouse ? [['product', 'Подписки'] as const] : []), ['proposal-requests', 'Заявки'], ['support', 'Поддержка'],
   ['ai', 'ИИ и OCR'], ['maintenance', 'Технические работы'], ['promo-codes', 'Промокоды'],
   ['bots', 'Боты'], ['activations', 'Активации'], ['system', 'Состояние сервера'],
   ['activity', 'Операции'], ['errors', 'Ошибки'], ['analytics', 'Аналитика'],
 ] as const;
+export const adminPages = allPages.filter(([id]) => !localWarehouse || id !== 'promo-codes');
 
 export function AdminSection({ pages, children }: { pages: string[]; children: ReactNode }) {
   const { section = 'overview' } = useParams();

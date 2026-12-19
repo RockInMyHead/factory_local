@@ -1,3 +1,5 @@
+import { toast } from 'sonner';
+import { activeTiers } from '@/store/shelfLevels';
 import { useEffect, useId, useState, type ReactNode } from 'react';
 import { Minus, Plus, QrCode, Trash2 } from 'lucide-react';
 import { useWarehouseStore, getShelfTotalHeight, getShelfLevelHeight, getShelfLevelLoadLimitKg, getShelfSlotColumnCount, getShelfSlotRowCount, MIN_SHELF_LENGTH_M, MAX_SHELF_LENGTH_M, MIN_SHELF_DEPTH_M, MAX_SHELF_DEPTH_M, type Shelf } from '@/store/warehouseStore';
@@ -33,16 +35,17 @@ export function ShelfSettings({ shelf, loads, onRemove, contents }: { shelf: She
     ...s.pallets.filter(p => p.shelfId === shelf.id).map(p => p.shelfLevel),
     ...s.boxes.filter(b => b.shelfId === shelf.id).map(b => b.shelfLevel),
     ...s.items.filter(i => i.shelfId === shelf.id).map(i => i.shelfLevel ?? 0)));
-  const minimumTiers = Math.max(1, highestOccupiedLevel + 1);
+  const levels = activeTiers(shelf);
+  const minimumTiers = Math.max(1, levels.filter(index => index <= highestOccupiedLevel).length);
   const columns = getShelfSlotColumnCount(shelf);
   const rows = getShelfSlotRowCount(shelf);
   const auto = shelf.slotColumns == null && shelf.slotRows == null;
   const removeLevel = (level: number) => {
-    const result = store.getState().removeShelfLevel(shelf.id, level);
-    if (result.status === 'occupied' && window.confirm(
-      `Удалить ярус ${level + 1}?\n\nВместе с ярусом удалятся палеты (${result.pallets}), коробки (${result.boxes}) и товары (${result.items}).`,
-    )) {
-      store.getState().removeShelfLevel(shelf.id, level, true);
+    const result = store.getState().removeShelfLevel(shelf.id, level, true);
+    if (result.status === 'occupied') {
+      toast.error(`Освободите ярус ${level + 1} перед удалением`, {
+        description: `Палеты: ${result.pallets}, коробки: ${result.boxes}, товары: ${result.items}`,
+      });
     }
   };
 
@@ -55,14 +58,25 @@ export function ShelfSettings({ shelf, loads, onRemove, contents }: { shelf: She
         <div className="shelf-dimensions-grid grid grid-cols-2 gap-3">
           <NumberControl label="Длина" unit="мм" value={Math.round(shelf.width * 1000)} min={MIN_SHELF_LENGTH_M * 1000} max={MAX_SHELF_LENGTH_M * 1000} step={100} onCommit={v => store.getState().setShelfWidth(shelf.id, v / 1000)} />
           <NumberControl label="Глубина" unit="мм" value={Math.round(shelf.depth * 1000)} min={MIN_SHELF_DEPTH_M * 1000} max={MAX_SHELF_DEPTH_M * 1000} step={50} onCommit={v => store.getState().setShelfDepth(shelf.id, v / 1000)} />
-          <NumberControl label="Ярусов" value={shelf.beamTiers} min={minimumTiers} max={14} onCommit={v => store.getState().setShelfBeamTiers(shelf.id, v)} />
+          <NumberControl label="Ярусов" value={levels.length} min={minimumTiers} max={14} onCommit={v => store.getState().setShelfBeamTiers(shelf.id, v)} />
           <NumberControl label="Общая высота" unit="мм" value={Math.round(getShelfTotalHeight(shelf) * 1000)} min={Math.max(800, shelf.beamTiers * 550)} max={Math.min(12000, shelf.beamTiers * 3500)} step={100} onCommit={v => store.getState().setShelfTotalHeight(shelf.id, v / 1000)} />
         </div>
       </div>}
       {section === 'levels' && <div className="space-y-3">
         <NumberControl label="Высота для всех ярусов" unit="мм" value={Math.round(shelf.levelHeight * 1000)} min={550} max={3500} step={50} onCommit={v => store.getState().setShelfLevelHeight(shelf.id, v / 1000)} />
         <p className="text-[11px] text-slate-500">Изменение этого значения заменит индивидуальные высоты.</p>
-        {Array.from({ length: shelf.beamTiers }, (_, level) => {
+        {!!shelf.removedTierHistory?.length && shelf.beamTiers < 14 && (
+          <button type="button" className="w-full rounded-xl border border-blue-300 bg-white p-2 text-sm font-semibold text-blue-800"
+            onClick={() => store.getState().restoreShelfLevel(shelf.id)}>
+            Восстановить ярус {Math.min(shelf.beamTiers, shelf.removedTierHistory.at(-1)!.level) + 1}
+          </button>
+        )}
+        {shelf.removedLevels?.map(level => (
+          <button key={level} type="button" className={actionClass + ' w-full text-blue-700'} onClick={() => store.getState().restoreShelfLevel(shelf.id, level)}>
+            <Plus className="h-4 w-4" /> Восстановить ярус {level + 1}
+          </button>
+        ))}
+        {levels.map(level => {
           const limit = getShelfLevelLoadLimitKg(shelf, level);
           const load = loads[level] ?? 0;
           return <div key={level} className="rounded-lg border border-slate-200 bg-white p-3">
@@ -73,8 +87,8 @@ export function ShelfSettings({ shelf, loads, onRemove, contents }: { shelf: She
                 <button
                   type="button"
                   aria-label={`Удалить ярус ${level + 1}`}
-                  title={shelf.beamTiers <= 1 ? 'В стеллаже должен остаться один ярус' : `Удалить ярус ${level + 1}`}
-                  disabled={shelf.beamTiers <= 1}
+                  title={levels.length <= 1 ? 'В стеллаже должен остаться один ярус' : `Удалить ярус ${level + 1}`}
+                  disabled={levels.length <= 1}
                   onClick={() => removeLevel(level)}
                   className="rounded-md p-1.5 text-slate-500 hover:bg-rose-50 hover:text-rose-600 disabled:cursor-not-allowed disabled:opacity-40"
                 >

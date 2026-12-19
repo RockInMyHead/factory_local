@@ -1,5 +1,7 @@
 import { useEffect } from 'react';
 import { useThree } from '@react-three/fiber';
+import { Raycaster, Vector2, type Object3D } from 'three';
+import { createDragProjection } from './dragProjection';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { canUser, useCanEditWarehouse, useAuthStore } from '@/store/authStore';
@@ -17,11 +19,11 @@ function confirmCopies() {
 
 const ignoreRaycast = () => {};
 
-function CopyModel({ ghost }: { ghost: CopyGhost }) {
+function CopyModel({ ghost, index, draggable }: { ghost: CopyGhost; index: number; draggable: boolean }) {
   const [width,height,depth] = ghost.size;
   const tint = '#3b82f6';
   return <group position={ghost.position} rotation={[0,ghost.rotation,0]}>
-    <mesh raycast={ignoreRaycast}>
+    <mesh {...(draggable ? {userData:{copyGhostIndex:index}} : {raycast:ignoreRaycast})}>
       <boxGeometry args={ghost.size} />
       <meshBasicMaterial color={tint} transparent opacity={0.25} depthWrite={false} />
     </mesh>
@@ -37,10 +39,47 @@ function CopyModel({ ghost }: { ghost: CopyGhost }) {
 }
 
 export function WarehouseCopyGhosts() {
-  const canvas = useThree(state => state.gl.domElement);
+  const { gl, camera, scene } = useThree();
+  const canvas = gl.domElement;
   const preview = useWarehouseStore(state => state.copyPreview);
   useEffect(() => {
     let rightClick: { id: number; x: number; y: number; moved: boolean } | null = null;
+    let drag: { pointerId: number; index: number; offset: [number,number]; project: ReturnType<typeof createDragProjection> } | null = null;
+    const startDrag = (event: PointerEvent) => {
+      const current = useWarehouseStore.getState().copyPreview;
+      if (event.button !== 0 || !current || !canUser(useAuthStore.getState().user, 'edit_warehouse')) return;
+      const rect = canvas.getBoundingClientRect();
+      if (!rect.width || !rect.height) return;
+      const ray = new Raycaster();
+      ray.setFromCamera(new Vector2(2*(event.clientX-rect.left)/rect.width-1, 1-2*(event.clientY-rect.top)/rect.height),camera);
+      const meshes: Object3D[] = [];
+      scene.traverseVisible(object => { if (typeof object.userData.copyGhostIndex === 'number') meshes.push(object); });
+      const hit = ray.intersectObjects(meshes,false)[0];
+      if (!hit) return;
+      const index = hit.object.userData.copyGhostIndex as number;
+      const ghost = current.ghosts[index];
+      if (!ghost || current.destinations[index]?.kind !== 'floor') return;
+      const project = createDragProjection(camera,canvas,ghost.position[1]);
+      const point = project(event.clientX,event.clientY);
+      if (!point) return;
+      drag = {pointerId:event.pointerId,index,project,offset:[ghost.position[0]-point.x,ghost.position[2]-point.z]};
+      canvas.setPointerCapture(event.pointerId);
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    };
+    const dragMove = (event: PointerEvent) => {
+      if (!drag || drag.pointerId !== event.pointerId) return;
+      event.stopImmediatePropagation();
+      const point = drag.project(event.clientX,event.clientY);
+      if (point) useWarehouseStore.getState().moveCopyGhost(drag.index,[point.x+drag.offset[0],point.z+drag.offset[1]]);
+    };
+    const endDrag = (event: PointerEvent) => {
+      if (!drag || drag.pointerId !== event.pointerId) return;
+      if (event.type === 'pointerup') dragMove(event);
+      event.stopImmediatePropagation();
+      drag = null;
+      if (canvas.hasPointerCapture(event.pointerId)) canvas.releasePointerCapture(event.pointerId);
+    };
     const down = (event: PointerEvent) => {
       if (event.button !== 2 || !useWarehouseStore.getState().copyPreview) return;
       rightClick = { id: event.pointerId, x: event.clientX, y: event.clientY, moved: false };
@@ -59,6 +98,10 @@ export function WarehouseCopyGhosts() {
     const click = (event: MouseEvent) => {
       if (useWarehouseStore.getState().copyPreview) event.stopPropagation();
     };
+    canvas.addEventListener('pointerdown',startDrag,true);
+    canvas.addEventListener('pointermove',dragMove,true);
+    canvas.addEventListener('pointerup',endDrag,true);
+    canvas.addEventListener('pointercancel',endDrag,true);
     canvas.addEventListener('pointerdown',down);
     canvas.addEventListener('pointermove',move);
     canvas.addEventListener('pointerup',up);
@@ -66,6 +109,10 @@ export function WarehouseCopyGhosts() {
     canvas.addEventListener('pointerleave',clear);
     canvas.addEventListener('click',click,true);
     return () => {
+      canvas.removeEventListener('pointerdown',startDrag,true);
+      canvas.removeEventListener('pointermove',dragMove,true);
+      canvas.removeEventListener('pointerup',endDrag,true);
+      canvas.removeEventListener('pointercancel',endDrag,true);
       canvas.removeEventListener('pointerdown',down);
       canvas.removeEventListener('pointermove',move);
       canvas.removeEventListener('pointerup',up);
@@ -73,8 +120,9 @@ export function WarehouseCopyGhosts() {
       canvas.removeEventListener('pointerleave',clear);
       canvas.removeEventListener('click',click,true);
     };
-  },[canvas]);
-  return <>{preview?.ghosts.map((ghost,i)=><CopyModel key={i} ghost={ghost}/>)}</>;
+  },[canvas,camera,scene]);
+  return <>{preview?.ghosts.map((ghost,i)=><CopyModel key={i} index={i} ghost={ghost}
+    draggable={preview.destinations[i]?.kind === 'floor'} />)}</>;
 }
 
 export function WarehouseCopyControls() {
@@ -99,10 +147,11 @@ export function WarehouseCopyControls() {
   if (!preview || !canEdit) return null;
   const available = preview.destinations.length;
   const ready = available === preview.request.count;
+  const movable = preview.destinations.some(slot => slot.kind === 'floor');
   return <aside aria-label="Предпросмотр копий" className="absolute bottom-16 left-1/2 z-20 w-[min(25rem,calc(100vw-1.5rem))] -translate-x-1/2 rounded-xl border border-[#d7e2ef] bg-white p-3 text-sm text-slate-900 shadow-lg">
     <strong>Копии на карте</strong>
     <p role="status" className="my-1 text-xs text-slate-600">{ready
-      ? `Найдено мест: ${available}. Нажмите правой кнопкой на карте или «Разместить».`
+      ? `Найдено мест: ${available}. ${movable ? 'Перетащите копии левой кнопкой. ' : ''}Нажмите правой кнопкой на карте или «Разместить».`
       : `Найдено мест: ${available} из ${preview.request.count}. Уменьшите количество.`}</p>
     <div className="mt-2 flex gap-2">
       <Button type="button" size="sm" variant="outline" className="border-slate-300 bg-white text-slate-900 hover:bg-slate-100 hover:text-slate-950"

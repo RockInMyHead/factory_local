@@ -1,3 +1,4 @@
+import { localWarehouse } from '@/lib/localWarehouse';
 import { useEffect, useState, type FormEvent } from 'react';
 import { Link, useNavigate, useLocation } from 'react-router-dom';
 import { useAuthStore } from '@/store/authStore';
@@ -262,7 +263,7 @@ const Login = () => {
           <img src={homeLogo} alt="" />
           <span>OPEN FACTORY<strong>Умный склад</strong></span>
         </Link>
-        <Link to="/" className="login-page__back">← На главную</Link>
+        {!localWarehouse && <Link to="/" className="login-page__back">← На главную</Link>}
       </header>
       <div className="login-page__layout">
         <div className="login-page__story" aria-hidden="true" />
@@ -479,7 +480,7 @@ const Login = () => {
                 </button>
               </div>
         </div>
-            <div className="login-page__register-promo">
+            {!localWarehouse && <div className="login-page__register-promo">
               <label htmlFor="reg-promo" className={labelClass}>
                 Промокод
               </label>
@@ -495,7 +496,7 @@ const Login = () => {
               <p className="mt-2 text-[11px] leading-relaxed text-slate-500">
                 Поле необязательное. Если промокод введён, он должен быть действующим.
               </p>
-            </div>
+            </div>}
 
             <fieldset className="login-page__consents border-0 p-0">
               <legend className="mb-2 text-[10px] font-medium uppercase tracking-[0.16em] text-slate-500 md:text-[11px]">

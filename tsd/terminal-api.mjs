@@ -5,9 +5,14 @@ const local = file => readFileSync(new URL('.local/' + file, import.meta.url), '
 const attempts = new Map();
 setInterval(() => attempts.clear(), 60000).unref();
 
+export function createGateway(tls={cert:local('server.pem'), key:local('server.key')},
+  {host='127.0.0.1',port=3101}={}){
+  // Use the configured listener only. Never take the upstream from an HTTP Host header.
+  const target=host==='0.0.0.0'?'127.0.0.1':host==='::'?'::1':host;
+  const origin='http://'+(target.includes(':')?'['+target+']':target)+':'+port;
 async function upstream(path, auth, body) {
-  const response = await fetch('http://127.0.0.1:3101/api/' + path, {
-    method: body ? 'POST' : 'GET', redirect: 'error', signal: AbortSignal.timeout(9000),
+  const response = await fetch(origin + '/api/' + path, {
+    method: body ? 'POST' : 'GET', redirect: 'error', signal: AbortSignal.timeout(path==='terminal/sync' && body?.packets?.some?.(p=>p?.kind==='print_label') ? 45000 : 9000),
     headers: {'Content-Type':'application/json', Authorization:auth},
     body: body ? JSON.stringify(body) : undefined
   });
@@ -32,14 +37,13 @@ async function catalog(auth, query) {
   return {results:results.slice(0,60), count:results.length};
 }
 
-export function createGateway(tls={cert:local('server.pem'), key:local('server.key')}){
 return createServer({...tls,minVersion:'TLSv1.2'},async (req,res) => {
   function reply(status,data) {
     res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'});
     res.end(JSON.stringify(data));
   }
   try {
-    if (req.method !== 'POST' || !['/login','/catalog','/card','/sync','/logout','/ping'].includes(req.url)
+    if (req.method !== 'POST' || !['/printers','/labels','/login','/catalog','/card','/sync','/logout','/ping'].includes(req.url)
         || !req.headers['content-type']?.startsWith('application/json')) return reply(404,{});
     const address = req.socket.remoteAddress;
     if (req.url === '/login') {
@@ -66,6 +70,8 @@ return createServer({...tls,minVersion:'TLSv1.2'},async (req,res) => {
     }
     const auth = req.headers.authorization;
     if (!auth?.startsWith('Bearer ')) return reply(401,{error:'Войдите в склад'});
+    if (req.url==='/printers') return reply(200,await upstream('terminal/printers',auth));
+    if (req.url==='/labels') return reply(200,await upstream('terminal/labels',auth,{query:body.query}));
     if (req.url==='/sync') return reply(200,await upstream('terminal/sync',auth,body));
     if (req.url==='/logout') {await upstream('auth/logout',auth,{});return reply(200,{});}
     if (req.url==='/catalog') return reply(200,await catalog(auth,String(body.query||'').trim()));
@@ -79,6 +85,8 @@ return createServer({...tls,minVersion:'TLSv1.2'},async (req,res) => {
       if (company) suffix='?companyId='+company;
     }
     if (!code || /^\.{1,2}$/.test(code)) return reply(400,{error:'Неверный код склада'});
+    if(/^OFV-[A-F0-9]{32}$/.test(code))
+      return reply(200,await upstream('warehouse/virtual-labels/scan/'+code,auth));
     const path='mobile/item/'+encodeURIComponent(code);
     const data=await upstream(path+suffix,auth);
     return reply(200,{item:data.item,type:data.objectType});

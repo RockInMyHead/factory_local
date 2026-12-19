@@ -768,9 +768,9 @@ describe('warehouse store', () => {
     expect(item.shelfId).toBeNull();
   });
 
-  it('adds a pallet directly on a storage floor zone', () => {
+  it.each(['storage', 'freeStorage', 'universal'] as const)('adds a pallet on a free spot in %s', (kind) => {
     useWarehouseStore.setState({
-      floorZones: [{ id: 'zone_storage', name: 'A1', kind: 'storage', minX: 10, maxX: 16, minZ: 20, maxZ: 26 }],
+      floorZones: [{ id: 'zone_storage', name: 'A1', kind, minX: 10, maxX: 16, minZ: 20, maxZ: 26 }],
       pallets: [],
     });
 
@@ -783,6 +783,23 @@ describe('warehouse store', () => {
     expect(pallet.shelfId).toBeNull();
     expect(pallet.floorZoneId).toBe('zone_storage');
     expect(pallet.groundPosition).toEqual([12, 22]);
+    expect(useWarehouseStore.getState().addGroundPallet([12, 22])).toBeNull();
+    expect(useWarehouseStore.getState().pallets).toHaveLength(1);
+  });
+
+  it.each(['free', 'receiving', 'packing', 'loading'] as const)('rejects pallets in %s even with a universal zone on another floor or in another room', (kind) => {
+    const bounds = { minX: 10, maxX: 16, minZ: 20, maxZ: 26 };
+    useWarehouseStore.setState({
+      activeRoomId: 'room_main',
+      activeFloorIndex: 0,
+      floorZones: [
+        { ...bounds, id: 'other-room', kind: 'universal', roomId: 'other' },
+        { ...bounds, id: 'upstairs', kind: 'universal', floorIndex: 1 },
+        { ...bounds, id: 'here', kind },
+      ],
+    });
+    expect(useWarehouseStore.getState().addGroundPallet([12, 22])).toBeNull();
+    expect(useWarehouseStore.getState().pallets).toHaveLength(0);
   });
 
   it('moves floor objects continuously with one undo step and no history entry for a stationary gesture', () => {

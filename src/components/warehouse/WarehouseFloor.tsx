@@ -9,7 +9,7 @@ import { resetShelfContentClick } from './shelfContentClick';
 import { footprintsOverlap } from './wallCollision';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { findRooms, inside, type PlanRoom } from './plannerGeometry';
-import { FLOOR_ZONE_COLORS } from '@/store/warehouseStore';
+import { FLOOR_ZONE_COLORS, getActiveStorageZoneAtPosition, getFloorZoneLabel } from '@/store/warehouseStore';
 import { polygonCoveredByZones } from './zoneOverlap';
 
 const HANDLE_INSET_M = 1.2;
@@ -189,6 +189,16 @@ export const WarehouseFloor = ({ receiveShadows = false, surfaceBounds }: Wareho
       return;
     }
 
+    const reportPlacement = (id: string | null, success: string, object: string) => {
+      if (id) {
+        toast.success(success);
+      } else if (getActiveStorageZoneAtPosition(useWarehouseStore.getState(), [x, z])) {
+        toast.error('Место занято. Выберите свободный участок.');
+      } else {
+        toast.error(`${object} можно поставить в зонах «Хранение», «Свободное хранение» и «Универсальная зона».`);
+      }
+    };
+
     const placementHitsWall = (center: [number, number], width: number, depth: number) => {
       const state = useWarehouseStore.getState();
       return state.sceneObjects.some((object) => {
@@ -220,23 +230,13 @@ export const WarehouseFloor = ({ receiveShadows = false, surfaceBounds }: Wareho
         toast.error('Палету нельзя поставить сквозь стену');
         return;
       }
-      const createdId = addGroundPallet([x, z]);
-      if (createdId) {
-        toast.success('Палета поставлена в зоне хранения');
-      } else {
-        toast.error('Палету можно поставить только на свободное место в зоне хранения');
-      }
+      reportPlacement(addGroundPallet([x, z]), 'Палета поставлена на пол', 'Палету');
     } else if (selectedTool === 'box' && canEditWarehouse) {
       if (placementHitsWall([x, z], 0.5, 0.5)) {
         toast.error('Коробку нельзя поставить сквозь стену');
         return;
       }
-      const createdId = addGroundBox([x, z]);
-      if (createdId) {
-        toast.success('Коробка поставлена в зоне хранения');
-      } else {
-        toast.error('Коробку можно поставить только на свободное место в зоне хранения');
-      }
+      reportPlacement(addGroundBox([x, z]), 'Коробка поставлена на пол', 'Коробку');
     } else if ((selectedTool === 'item' || selectedTool === 'coil') && canEditWarehouse) {
       const dims = selectedTool === 'coil'
         ? { sizeW: DEFAULT_COIL_OUTER_DIAMETER_M, sizeD: DEFAULT_COIL_LENGTH_M }
@@ -245,12 +245,12 @@ export const WarehouseFloor = ({ receiveShadows = false, surfaceBounds }: Wareho
         toast.error('Товар нельзя поставить сквозь стену');
         return;
       }
-      const createdId = addGroundItem([x, z], selectedTool === 'coil' ? 'coil' : 'product');
-      if (createdId) {
-        toast.success(selectedTool === 'coil' ? 'Бублик поставлен в зоне хранения' : 'Товар поставлен в зоне хранения');
-      } else {
-        toast.error(selectedTool === 'coil' ? 'Бублик можно поставить только в зоне хранения' : 'Товар можно поставить только на свободное место в зоне хранения');
-      }
+      const isCoil = selectedTool === 'coil';
+      reportPlacement(
+        addGroundItem([x, z], isCoil ? 'coil' : 'product'),
+        isCoil ? 'Бублик поставлен на пол' : 'Товар поставлен на пол',
+        isCoil ? 'Бублик' : 'Товар',
+      );
     } else if (selectedTool === 'sceneObject' && canEditWarehouse) {
       if (!['wall', 'door', 'window', 'entrance', 'exit', 'gate'].includes(selectedSceneObjectKind)) {
         const size = getDefaultSceneObjectSize(selectedSceneObjectKind);
@@ -320,7 +320,7 @@ export const WarehouseFloor = ({ receiveShadows = false, surfaceBounds }: Wareho
             const b = zoneCorner(point.x, point.z, e.altKey);
             if (Math.abs(a[0] - b[0]) >= 0.35 && Math.abs(a[1] - b[1]) >= 0.35) {
               addFloorZoneFromCorners(a, b);
-              toast.success(`Зона создана: ${useWarehouseStore.getState().selectedZoneKind === 'storage' ? 'Хранение' : useWarehouseStore.getState().selectedZoneKind}, ${Math.round(Math.abs(a[0]-b[0])*1000)}×${Math.round(Math.abs(a[1]-b[1])*1000)} мм`);
+              toast.success(`Зона создана: ${getFloorZoneLabel(kind)}, ${Math.round(Math.abs(a[0]-b[0])*1000)}×${Math.round(Math.abs(a[1]-b[1])*1000)} мм`);
             }
           }
           setZoneDrawFirstCorner(null);

@@ -1,16 +1,30 @@
-import { toast } from 'sonner';
+import { equipmentCode, useConfirmedLabels } from '@/store/warehouseLabels';
+import { activeTiers } from '@/store/shelfLevels';
+import { Printer } from 'lucide-react';
+import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from '@/components/ui/alert-dialog';
+import { useBoxPrintOneCCodes } from '@/hooks/useBoxPrintOneCCodes';
+import './BoxDetailsCard.css';
 import { WarehouseBoxPalletButton, WarehouseCopyButton } from './WarehouseCopyButton';
+import { useWarehouseSaveStatus } from '@/store/warehouseSaveStatus';
 import { BrandIcon } from '@/components/product/BrandIcon';
+import { buildLocationQr, getFloorZoneArea } from '@/lib/warehouseLocationQr';
+import { Button } from '@/components/ui/button';
 import { AddPrintTemplateLink } from '@/components/product/AddPrintTemplateLink';
 import { QrPrintOptions } from '@/components/product/QrPrintOptions';
 import { trackProduct } from '@/lib/product';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { copyText } from '@/lib/clipboard';
+import { toast } from 'sonner';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import './InfoPanel.css';
+import { ShelfFrontView, shelfViewButton } from './ShelfFrontView';
+import { parseShelfLevelQrId, parseShelfSlotQrId } from './shelfAddress';
+import { placePalletBox } from './placePalletBox';
 import palletReferenceImage from '@/assets/pallet-reference.png';
 import palletHeaderReferenceImage from '@/assets/pallet-header-reference.png';
 import boxReferenceImage from '@/assets/box-reference.png';
 import {
   useWarehouseStore,
+  getFloorZoneLabel,
   MAX_ITEMS_PER_LAYER,
   MAX_LAYERS_PER_PALLET,
   getShelfSlotCount,
@@ -39,7 +53,9 @@ import {
   MIN_SCENE_OBJECT_SIZE_M,
   getDefaultSceneObjectSize,
   normalizeSceneObjectSize,
+  type Box as WarehouseBox,
   type FloorZone,
+  type WarehouseItem,
 } from '@/store/warehouseStore';
 import {
   ArrowRightLeft,
@@ -65,7 +81,7 @@ import {
 } from 'lucide-react';
 import QRCode from 'react-qr-code';
 import { useAuthStore, useCanEditWarehouse } from '@/store/authStore';
-import { downloadQrSvg, printQrSvgDirect } from '@/lib/qrExport';
+import { downloadQrSvg, printQrLabelsBatch, printQrSvgDirect } from '@/lib/qrExport';
 import { Drawer, DrawerContent, DrawerHeader, DrawerTitle } from '@/components/ui/drawer';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { ShelfSettings } from './ShelfSettings';
@@ -75,6 +91,8 @@ import {
   loadPrintTemplates,
   setSelectedPrintTemplateId,
   type PrintObjectData,
+  getBoxPrintContents,
+  formatWarehousePrintLocation,
 } from '@/lib/printTemplates';
 
 function buildShelfLevelQrId(shelfId: string, level: number) {
@@ -90,26 +108,6 @@ function formatSquareMeters(value: number) {
     minimumFractionDigits: value < 10 ? 2 : 1,
     maximumFractionDigits: 2,
   });
-}
-
-function getPolygonArea(points: [number, number][]) {
-  if (points.length < 3) return 0;
-  const doubledArea = points.reduce((sum, point, index) => {
-    const next = points[(index + 1) % points.length];
-    return sum + point[0] * next[1] - next[0] * point[1];
-  }, 0);
-  return Math.abs(doubledArea) / 2;
-}
-
-function getFloorZoneArea(zone: FloorZone) {
-  if (Array.isArray(zone.parts) && zone.parts.length) {
-    return zone.parts.reduce((sum, part) => {
-      if (Array.isArray(part.points) && part.points.length >= 3) return sum + getPolygonArea(part.points);
-      return sum + Math.max(0, part.maxX - part.minX) * Math.max(0, part.maxZ - part.minZ);
-    }, 0);
-  }
-  if (zone.points?.length) return getPolygonArea(zone.points);
-  return Math.max(0, zone.maxX - zone.minX) * Math.max(0, zone.maxZ - zone.minZ);
 }
 
 function EditableTitle({
@@ -219,6 +217,7 @@ function BoxDimensionInput({ label, value, onCommit }: { label: string; value: n
   const [draft, setDraft] = useState(String(millimetres));
   useEffect(() => setDraft(String(millimetres)), [millimetres]);
   const commit = () => {
+    if (draft === String(millimetres)) return;
     const parsed = Number.parseInt(draft, 10);
     if (!Number.isFinite(parsed)) { setDraft(String(millimetres)); return; }
     const next = Math.min(2500, Math.max(50, parsed));
@@ -378,12 +377,295 @@ function PalletReferenceArt({ compact = false }: { compact?: boolean }) {
 }
 
 type InfoPanelProps = {
-  objectsPanelEnabled?: boolean;
+  inline?: boolean;
+  readOnly?: boolean;
+  companyId?: number;
+  companyName?: string;
 };
 
-export const InfoPanel = ({ objectsPanelEnabled = true }: InfoPanelProps) => {
-  const canEditWarehouse = useCanEditWarehouse();
+function EquipmentQrDetails({ id, qrValue, onSave }: { id?: string; qrValue: string; onSave?: (value: string) => void }) {
+  return (
+    <div className="mt-3 flex flex-wrap items-end gap-2">
+      {(id !== undefined || onSave) && <label className="min-w-0 flex-1 text-xs text-slate-600">
+        Связь с 1С · ID
+        <input key={id} defaultValue={id || ''} placeholder="ID из 1С" readOnly={!onSave}
+          onBlur={(event) => {
+            const value = event.currentTarget.value.trim();
+            if (value !== (id || '')) onSave?.(value);
+          }}
+          className="mt-1 w-full rounded-md border border-slate-200 px-2 py-1.5 text-sm" />
+      </label>}
+      <button type="button" disabled={!qrValue}
+        onClick={() => void copyText(qrValue).then((ok) => ok ? toast.success('Ссылка QR скопирована') : toast.error('Не удалось скопировать'))}
+        className="rounded-md border border-slate-200 px-2 py-1.5 text-xs text-slate-700 disabled:opacity-50">
+        Копировать ссылку QR
+      </button>
+    </div>
+  );
+}
+
+function buildBoxLabelData(
+  box: WarehouseBox,
+  contents: WarehouseItem[],
+  location: string,
+  companyId: number | null | undefined,
+  companyName: string | null | undefined,
+  oneCCodes?: Readonly<Record<string, string>>,
+): PrintObjectData {
+  return {
+    objectType: 'Коробка',
+    name: box.name?.trim() || 'Коробка',
+    qrValue: companyId ? window.location.origin + '/public/item/' + encodeURIComponent(`warehouse-object:${companyId}:box:${box.id}`) : '',
+    company: companyName || (companyId ? `Компания ${companyId}` : ''),
+    location,
+    dimensions: [box.sizeW, box.sizeD, box.sizeH].map(size => Math.round(size * 1000)).join('×') + ' мм',
+    quantity: `${contents.reduce((sum, item) => sum + (item.quantity ?? 1), 0)} шт.`,
+    weight: '',
+    ...getBoxPrintContents(contents, oneCCodes),
+    printedAt: new Date().toLocaleString('ru-RU'),
+  };
+}
+
+function BoxDetailsCard({ box, contents, location, printTemplateControls, template, canEdit, canCopy, companyId, companyName }: {
+  box: WarehouseBox;
+  contents: WarehouseItem[];
+  location: string;
+  printTemplateControls: ReactNode;
+  template: ReturnType<typeof loadPrintTemplates>[number] | undefined;
+  canEdit: boolean;
+  canCopy: boolean;
+  companyId?: number | null;
+  companyName?: string | null;
+}) {
+  const rooms = useWarehouseStore(state => state.rooms);
+  const activeRoomId = useWarehouseStore(state => state.activeRoomId);
+  const parentRoomId = useWarehouseStore(state => {
+    const pallet = state.pallets.find(row => row.id === box.parentPalletId);
+    const shelf = state.shelves.find(row => row.id === (pallet?.shelfId ?? box.shelfId));
+    return shelf?.roomId ?? pallet?.roomId;
+  });
+  const token = useAuthStore(state => state.token);
+  const selectItem = useWarehouseStore(state => state.selectItem);
+  const updateBox = useWarehouseStore(state => state.updateBoxFields);
+  const setCondition = useWarehouseStore(state => state.setBoxCondition);
+  const closeDrawer = useWarehouseStore(state => state.setMobileInfoPanelOpen);
+  const addItem = useWarehouseStore(state => state.openAddItemDialog);
+  const removeBox = useWarehouseStore(state => state.removeBox);
+  const boxes = useWarehouseStore(state => state.boxes);
+  const items = useWarehouseStore(state => state.items);
+  const [unpackTarget, setUnpackTarget] = useState('');
+  const [existingItem, setExistingItem] = useState('');
+  const dirty = useWarehouseSaveStatus(state => state.dirty);
+  const saveFailed = useWarehouseSaveStatus(state => state.state === 'error');
+  const retry = useWarehouseSaveStatus(state => state.retry);
+  const qrRef = useRef<HTMLDivElement>(null);
+  const title = box.name?.trim() || 'Коробка';
+  const damaged = box.condition === 'damaged';
+  const count = contents.reduce((sum, item) => sum + (item.quantity ?? 1), 0);
+  const dimensions = [
+    { label: 'Ширина, мм', key: 'sizeW' },
+    { label: 'Глубина, мм', key: 'sizeD' },
+    { label: 'Высота, мм', key: 'sizeH' },
+  ] as const;
+  const oneCCodes = useBoxPrintOneCCodes(contents, token);
+  const printData = buildBoxLabelData(box, contents,
+    formatWarehousePrintLocation(location, rooms, parentRoomId ?? box.roomId ?? activeRoomId),
+    dirty ? undefined : companyId, companyName, oneCCodes);
+  const qrValue = printData.qrValue;
+
+  return (
+    <section aria-label="Карточка коробки" className="box-details-card">
+      <header className="box-details-header">
+        <img src={boxReferenceImage} alt="" className="box-details-photo" />
+        <div className="min-w-0 flex-1">
+          <EditableTitle value={title} onSave={name => updateBox(box.id, { name })} canEdit={canEdit}
+            className="break-words text-lg font-semibold text-[#142d53]" />
+          <p className="box-details-address"><MapPin size={15} aria-hidden="true" />{location}</p>
+        </div>
+        <button type="button" aria-label="Закрыть карточку коробки" onClick={() => { closeDrawer(false); selectItem(null); }}
+          className="box-details-close"><X size={17} aria-hidden="true" /></button>
+      </header>
+
+      <div className="box-details-section">
+        <div className="box-details-section-head">
+          <h3>Габариты</h3>
+          {canEdit ? <button type="button" onClick={() => setCondition(box.id, damaged ? 'normal' : 'damaged')}
+            className={`box-details-condition ${damaged ? 'is-damaged' : ''}`}>{damaged ? 'Повреждена' : 'Целая'}</button>
+            : <span className={`box-details-condition ${damaged ? 'is-damaged' : ''}`}>{damaged ? 'Повреждена' : 'Целая'}</span>}
+        </div>
+        <div className="box-details-dimensions">
+          {dimensions.map(({ label, key }) => canEdit
+            ? <BoxDimensionInput key={key} label={label} value={box[key]} onCommit={value => updateBox(box.id, { [key]: value })} />
+            : <div key={key}><small>{label}</small><strong>{Math.round(box[key] * 1000)}</strong></div>)}
+        </div>
+      </div>
+
+      <div className="box-details-section">
+        <div className="box-details-section-head"><h3>QR-код коробки</h3></div>
+        {qrValue ? <>
+          <div className="box-details-qr">
+            <div ref={qrRef} className="box-details-code">
+              <QRCode value={qrValue} size={96} aria-label={`QR-код коробки ${title}`} />
+            </div>
+            <div className="box-details-qr-controls">
+              {printTemplateControls}
+              <div className="box-details-print-actions">
+                <button type="button" className="box-details-primary"
+                  onClick={() => void printQrSvgDirect(qrRef.current, title, qrValue, token, printData, template)}>
+                  <BrandIcon name="printer" size={17} className="box-details-print-icon" /> Печать
+                </button>
+                <button type="button" className="box-details-secondary" aria-label="Скачать SVG коробки"
+                  onClick={() => downloadQrSvg(qrRef.current, title)}><Download size={17} aria-hidden="true" /></button>
+              </div>
+            </div>
+          </div>
+          <details className="box-details-print-options">
+            <summary>Скачивание и настройки печати</summary>
+            <QrPrintOptions container={qrRef} title={title} value={qrValue} printData={printData} template={template} />
+            <EquipmentQrDetails qrValue={qrValue} />
+          </details>
+        </> : <div className="box-details-empty" role="status">
+          {saveFailed ? 'Склад не сохранён. QR-код будет доступен после успешного сохранения.'
+            : dirty ? 'QR-код появится после сохранения склада.' : 'QR-код доступен в складе компании.'}
+          {saveFailed && retry && <button type="button" className="box-details-secondary mt-2" onClick={retry}>Повторить сохранение</button>}
+        </div>}
+      </div>
+
+      <div className="box-details-section">
+        <div className="box-details-section-head">
+          <h3>Содержимое</h3><span className="box-details-count">{count} шт.</span>
+        </div>
+        <div className="box-details-items">
+          {contents.map(item => (
+            <button key={item.id} type="button" className="box-details-item" onClick={() => {
+              const { selectedTool, setTool } = useWarehouseStore.getState();
+              if (selectedTool === 'move' || selectedTool === 'rotate') setTool('select');
+              closeDrawer(false);
+              selectItem(item.id, 'item', true);
+            }}>
+              <BrandIcon name="package" size={24} />
+              <span className="min-w-0"><strong>{item.name || 'Без названия'}</strong>
+                <small>{item.batchNumber ? `Партия ${item.batchNumber}` : 'Товар'}</small></span>
+              <span className="box-details-count">× {item.quantity ?? 1}</span>
+              <ChevronRight size={16} aria-hidden="true" />
+            </button>
+          ))}
+          {!contents.length && <p className="box-details-empty">Коробка пока пуста</p>}
+        </div>
+        {canEdit && <button type="button" className="box-details-primary mt-2.5 w-full"
+          onClick={() => { closeDrawer(false); addItem(box.id); }}>
+          <PlusCircle size={17} aria-hidden="true" /> Добавить товар в коробку
+        </button>}
+        {canCopy && <div className="mt-2 flex flex-wrap gap-2">
+          <WarehouseCopyButton type="box" id={box.id} name={title} />
+          <WarehouseBoxPalletButton boxId={box.id} parentPalletId={box.parentPalletId} />
+        </div>}
+      </div>
+
+      <div className="box-details-section">
+        <label className="block text-xs font-medium text-[#58709a]">Связь с 1С · ID коробки
+          <input value={box.oneCId || ''} readOnly={!canEdit} onChange={event => updateBox(box.id, { oneCId: event.target.value })}
+            className="mt-1 w-full rounded-lg border border-[#d7e2ef] bg-white px-3 py-2 text-sm text-[#07134a]" />
+        </label>
+        {canEdit && <div className="mt-3 space-y-2">
+          <label className="block text-xs font-medium text-[#58709a]">Переложить существующий товар
+            <select className="mt-1 block w-full rounded-lg border p-2" value={existingItem} onChange={e => setExistingItem(e.target.value)}>
+              <option value="">Выберите товар без коробки</option>
+              {items.filter(item => !item.boxId).map(item =>
+                <option key={item.id} value={item.id}>{item.name || item.id} · {item.quantity ?? 1} шт. · {item.id}</option>)}
+            </select>
+          </label>
+          <button type="button" disabled={!existingItem} className="box-details-secondary disabled:opacity-50" onClick={() => {
+            if (useWarehouseStore.getState().moveItemToBox(existingItem, box.id)) setExistingItem('');
+            else toast.error('Не удалось переложить товар. Проверьте свободное место в коробке.');
+          }}>Переложить в коробку</button>
+        </div>}
+        {canEdit && <AlertDialog>
+          <AlertDialogTrigger asChild>
+            <button type="button" className="box-details-secondary mt-2">Расформировать коробку</button>
+          </AlertDialogTrigger>
+          <AlertDialogContent className="bg-white text-slate-950">
+            <AlertDialogHeader>
+              <AlertDialogTitle>Расформировать «{title}»?</AlertDialogTitle>
+              <AlertDialogDescription>Коробка будет удалена. Выберите, куда переместить товары.</AlertDialogDescription>
+              <label className="text-sm">Куда переместить товары
+                <select className="mt-1 block w-full rounded-lg border p-2" value={unpackTarget} onChange={e => setUnpackTarget(e.target.value)}>
+                  <option value="">Оставить без места хранения</option>
+                  {boxes.filter(row => row.id !== box.id).map(row =>
+                    <option key={row.id} value={row.id}>{row.name} · {row.id}</option>)}
+                </select>
+              </label>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel className="bg-white text-slate-900">Отмена</AlertDialogCancel>
+              <AlertDialogAction className="bg-blue-600 text-white" onClick={() => {
+                if (useWarehouseStore.getState().unpackBox(box.id, unpackTarget || undefined)) toast.success('Коробка расформирована');
+                else toast.error('Не удалось расформировать коробку. Проверьте место в выбранной коробке.');
+              }}>Да, расформировать</AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>}
+        {canEdit && <button type="button" className="box-details-delete" onClick={() => removeBox(box.id)}>
+          <Trash2 size={16} aria-hidden="true" /> Удалить коробку
+        </button>}
+      </div>
+    </section>
+  );
+}
+
+function ZoneQrSection({ zone, zoneArea, zoneWidth, zoneDepth, companyId, companyName, printTemplateControls, selectedPrintTemplate }: {
+  zone: FloorZone;
+  zoneArea: number;
+  zoneWidth: number;
+  zoneDepth: number;
+  companyId?: number | null;
+  companyName?: string | null;
+  printTemplateControls: ReactNode;
+  selectedPrintTemplate?: ReturnType<typeof loadPrintTemplates>[number];
+}) {
+  const rooms = useWarehouseStore(state => state.rooms);
+  const zoneQrRef = useRef<HTMLDivElement>(null);
+  const warehouseDirty = useWarehouseSaveStatus(state => state.dirty);
+  const zoneQrValue = !warehouseDirty
+    ? buildLocationQr({ kind: 'zone', id: zone.id }, companyId) : '';
+  const zoneKind = getFloorZoneLabel(zone.kind);
+  const zoneTitle = zone.name || zoneKind;
+  const zoneRoom = rooms.find(room => room.id === (zone.roomId ?? rooms[0]?.id));
+  const zonePrintData: PrintObjectData = {
+    objectType: 'Зона', objectId: zone.oneCId || zone.id, name: zoneTitle, qrValue: zoneQrValue,
+    company: companyName || (companyId ? `Компания ${companyId}` : ''),
+    location: zoneRoom ? `${zoneRoom.name} · Этаж ${(zone.floorIndex ?? 0) + 1}` : zoneKind,
+    dimensions: `${formatSquareMeters(zoneWidth)} × ${formatSquareMeters(zoneDepth)} м · ${formatSquareMeters(zoneArea)} м²`,
+    quantity: '', weight: '', contentsCount: '', printedAt: new Date().toLocaleString('ru-RU'),
+  };
+
+  return (
+    <section aria-label="QR-код зоны" className="mt-3 space-y-3 rounded-xl border border-slate-200 bg-white p-3">
+      <h3 className="text-sm font-semibold text-slate-900">QR-код зоны</h3>
+      {zoneQrValue ? <>
+        <div ref={zoneQrRef} className="mx-auto w-fit rounded-lg bg-white p-2 ring-1 ring-slate-200">
+          <QRCode value={zoneQrValue} size={112} aria-label={`QR-код зоны ${zoneTitle}`} />
+        </div>
+        {printTemplateControls}
+        <Button type="button" variant="outline" className="h-10 w-full rounded-lg border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:bg-sky-50"
+          onClick={async () => {
+            if (await copyText(zoneQrValue)) toast.success('Ссылка QR-кода скопирована');
+            else toast.error('Не удалось скопировать');
+          }}>Копировать ссылку</Button>
+        <QrPrintOptions container={zoneQrRef} title={zoneTitle} value={zoneQrValue} printData={zonePrintData} template={selectedPrintTemplate} />
+      </> : <p role="status" className="text-xs text-slate-500">
+        {companyId ? 'QR-код появится после сохранения склада.' : 'QR-код доступен в складе компании.'}
+      </p>}
+    </section>
+  );
+}
+
+export const InfoPanel = ({ inline = true, readOnly = false, companyId, companyName }: InfoPanelProps) => {
+  const hasEditPermission = useCanEditWarehouse();
+  const canEditWarehouse = hasEditPermission && !readOnly;
   const user = useAuthStore((state) => state.user);
+  const labelCompanyId = companyId ?? user?.companyId;
+  const labelCompanyName = companyName ?? user?.companyName;
   const token = useAuthStore((state) => state.token);
   const shelves = useWarehouseStore((s) => s.shelves);
   const pallets = useWarehouseStore((s) => s.pallets);
@@ -394,6 +676,7 @@ export const InfoPanel = ({ objectsPanelEnabled = true }: InfoPanelProps) => {
   const selectedShelfId = useWarehouseStore((s) => s.selectedShelfId);
   const selectedItemId = useWarehouseStore((s) => s.selectedItemId);
   const selectedObjectType = useWarehouseStore((s) => s.selectedObjectType);
+  const itemInfoOpen = useWarehouseStore((s) => s.itemInfoOpen);
   const activeRoomId = useWarehouseStore((s) => s.activeRoomId);
   const rooms = useWarehouseStore((s) => s.rooms);
   const activeFloorIndex = useWarehouseStore((s) => s.activeFloorIndex);
@@ -404,17 +687,6 @@ export const InfoPanel = ({ objectsPanelEnabled = true }: InfoPanelProps) => {
   const highlightItem = useWarehouseStore((s) => s.highlightItem);
   const removeShelf = useWarehouseStore((s) => s.removeShelf);
   const removePallet = useWarehouseStore((s) => s.removePallet);
-  const removeBox = useWarehouseStore((s) => s.removeBox);
-  const unpackBox = useWarehouseStore((s) => s.unpackBox);
-  const [unpackTarget, setUnpackTarget] = useState('');
-  const [confirmUnpack, setConfirmUnpack] = useState(false);
-  const moveItemToBox = useWarehouseStore((s) => s.moveItemToBox);
-  const [existingItem, setExistingItem] = useState('');
-  useEffect(() => {
-    setUnpackTarget('');
-    setConfirmUnpack(false);
-    setExistingItem('');
-  }, [selectedItemId]);
   const openAddItemDialog = useWarehouseStore((s) => s.openAddItemDialog);
   const removeItem = useWarehouseStore((s) => s.removeItem);
   const quickFillPallet = useWarehouseStore((s) => s.quickFillPallet);
@@ -424,7 +696,6 @@ export const InfoPanel = ({ objectsPanelEnabled = true }: InfoPanelProps) => {
   const setBoxCondition = useWarehouseStore((s) => s.setBoxCondition);
   const updateShelfFields = useWarehouseStore((s) => s.updateShelfFields);
   const updatePalletFields = useWarehouseStore((s) => s.updatePalletFields);
-  const updateBoxFields = useWarehouseStore((s) => s.updateBoxFields);
   const updateSceneObjectFields = useWarehouseStore((s) => s.updateSceneObjectFields);
   const resizeFloorZone = useWarehouseStore((s) => s.resizeFloorZone);
   const removeFloorZone = useWarehouseStore((s) => s.removeFloorZone);
@@ -435,16 +706,28 @@ export const InfoPanel = ({ objectsPanelEnabled = true }: InfoPanelProps) => {
   const [fillTarget, setFillTarget] = useState<string | null>(null);
   const [fillCount, setFillCount] = useState(4);
   const [openShelfLevels, setOpenShelfLevels] = useState<Record<number, boolean>>({});
+  const [frontHidden, setFrontHidden] = useState(false);
+  const [focusedRow, setFocusedRow] = useState<{ shelfId: string; level: number } | null>(null);
+  const [narrowInspector, setNarrowInspector] = useState(() => window.matchMedia('(max-width: 919px)').matches);
+  useEffect(() => {
+    const query = window.matchMedia('(max-width: 919px)');
+    const resize = () => setNarrowInspector(query.matches);
+    query.addEventListener('change', resize);
+    return () => query.removeEventListener('change', resize);
+  }, []);
   const [palletHistoryOpen, setPalletHistoryOpen] = useState(false);
   const [printTemplates, setPrintTemplates] = useState(() => loadPrintTemplates());
   const [selectedPrintTemplateId, setSelectedPrintTemplateIdState] = useState(() => getSelectedPrintTemplateId());
   const palletQrRef = useRef<HTMLDivElement | null>(null);
   const shelfQrRef = useRef<HTMLDivElement | null>(null);
-  useEffect(()=>{const st=useWarehouseStore.getState();if(st.itemInfoOpen && ['shelf','item'].includes(st.selectedObjectType || ''))trackProduct('qr_opened',{object_type:st.selectedObjectType==='shelf'?'rack':'item'});}, [selectedItemId, selectedShelfId, selectedObjectType]);
-
-  const selectedShelf = shelves.find((s) => s.id === selectedShelfId);
+  const shelfId = selectedShelfId ?? (selectedObjectType === 'shelf' ? selectedItemId : null);
+  const selectedShelf = shelves.find((s) => s.id === shelfId);
   const slotOccupied = (shelfId:string,level:number,slot:number) => items.some(i=>i.shelfId===shelfId&&(i.shelfLevel??0)===level&&(i.shelfSlot??0)===slot)||pallets.some(p=>p.shelfId===shelfId&&p.shelfLevel===level&&p.position===slot)||boxes.some(b=>b.shelfId===shelfId&&b.shelfLevel===level&&b.position===slot);
-  const selectedShelfQrValue = selectedShelf ? buildItemQrPayload(selectedShelf, user?.companyId) : '';
+  const labels = useConfirmedLabels();
+  const rackCode = selectedShelf && equipmentCode(labels, labelCompanyId, 'shelf', selectedShelf.id);
+  const warehouseDirty = useWarehouseSaveStatus(state => state.dirty);
+  const selectedShelfQrValue = selectedShelf && (!labelCompanyId || (rackCode && !warehouseDirty))
+    ? buildItemQrPayload(rackCode ? { id: rackCode } : selectedShelf, labelCompanyId) : '';
   const selectedPallet = selectedObjectType === 'pallet' ? pallets.find((p) => p.id === selectedItemId) : null;
   const selectedPalletShelf = selectedPallet ? shelves.find((s) => s.id === selectedPallet.shelfId) : null;
   const selectedPalletName = selectedPallet ? normalizePalletName(selectedPallet.name, pallets.findIndex((p) => p.id === selectedPallet.id)) : '';
@@ -458,7 +741,7 @@ export const InfoPanel = ({ objectsPanelEnabled = true }: InfoPanelProps) => {
     ? Math.max(0, Number(selectedPallet.weightKg) || 0) + selectedPalletItems.reduce((sum, item) => sum + Math.max(0, Number(item.weightKg) || 0) * Math.max(1, Number(item.quantity) || 1), 0)
     : 0;
   const selectedPalletQrValue = selectedPallet
-    ? buildItemQrPayload({ ...selectedPallet, name: selectedPalletName }, user?.companyId)
+    ? buildItemQrPayload({ ...selectedPallet, name: equipmentCode(labels,labelCompanyId,'pallet',selectedPallet.id) || selectedPalletName }, labelCompanyId)
     : '';
   const selectedPrintTemplate = useMemo(
     () => printTemplates.find((template) => template.id === selectedPrintTemplateId) || printTemplates[0],
@@ -487,10 +770,36 @@ export const InfoPanel = ({ objectsPanelEnabled = true }: InfoPanelProps) => {
       <AddPrintTemplateLink />
     </>
   );
+  const palletBatchRef = useRef<HTMLDivElement>(null);
+  const batchInProgress = useRef(false);
+  const [printingBoxes, setPrintingBoxes] = useState(false);
+  const boxedItems = items.filter(item => item.boxId && selectedPalletBoxIds.has(item.boxId));
+  const boxBatchOneCCodes = useBoxPrintOneCCodes(boxedItems, token);
+  const boxLabels = selectedPallet && !warehouseDirty && labelCompanyId ? selectedPalletBoxes.map(box =>
+    buildBoxLabelData(box, boxedItems.filter(item => item.boxId === box.id),
+      formatWarehousePrintLocation([selectedPalletShelf?.name, selectedPalletName].filter(Boolean).join(' · '),
+        rooms, selectedPalletShelf?.roomId ?? selectedPallet.roomId ?? box.roomId ?? activeRoomId),
+      labelCompanyId, labelCompanyName, boxBatchOneCCodes)) : [];
+  const printPalletBoxes = async () => {
+    if (batchInProgress.current || !boxLabels.length) return;
+    const containers = palletBatchRef.current?.querySelectorAll<HTMLDivElement>('[data-box-label]');
+    if (!containers || containers.length !== boxLabels.length) return;
+    batchInProgress.current = true;
+    setPrintingBoxes(true);
+    try {
+      await printQrLabelsBatch(boxLabels.map((data, index) => ({ data, container: containers[index] })), token, selectedPrintTemplate);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Не удалось напечатать коробки');
+    } finally {
+      batchInProgress.current = false;
+      setPrintingBoxes(false);
+    }
+  };
+
   const selectedPalletPrintData = useMemo<PrintObjectData | null>(() => {
     if (!selectedPallet) return null;
     const location = selectedPalletShelf
-      ? `${selectedPalletShelf.name}, ярус ${selectedPallet.shelfLevel + 1}, слот ${selectedPallet.position + 1}`
+      ? `${selectedPalletShelf.name}, Полка ${selectedPallet.shelfLevel + 1}, слот ${selectedPallet.position + 1}`
       : 'На полу';
     const size = getPalletRenderSize(
       selectedPallet,
@@ -503,24 +812,49 @@ export const InfoPanel = ({ objectsPanelEnabled = true }: InfoPanelProps) => {
       objectId: selectedPallet.oneCId || selectedPallet.id,
       name: selectedPalletName,
       qrValue: selectedPalletQrValue || selectedPallet.id,
-      company: user?.companyName || (user?.companyId ? `Компания ${user.companyId}` : ''),
-      location,
+            company: labelCompanyName || (labelCompanyId ? `Компания ${labelCompanyId}` : ''),
+      location: formatWarehousePrintLocation(location, rooms, selectedPalletShelf?.roomId ?? selectedPallet.roomId ?? activeRoomId),
       dimensions: `${Math.round(size.sizeW * 1000)}x${Math.round(size.sizeD * 1000)}x${Math.round(size.sizeH * 1000)} мм`,
       quantity: `${selectedPalletQuantity} шт.`,
       weight: selectedPalletWeight > 0 ? `${Math.round(selectedPalletWeight * 100) / 100} кг` : '',
       contentsCount: `${selectedPalletBoxes.length} коробок`,
       printedAt: new Date().toLocaleString('ru-RU'),
     };
-  }, [selectedPallet, selectedPalletBoxes.length, selectedPalletName, selectedPalletQrValue, selectedPalletQuantity, selectedPalletShelf, selectedPalletWeight, user?.companyId, user?.companyName]);
+  }, [selectedPallet, selectedPalletBoxes.length, selectedPalletName, selectedPalletQrValue, selectedPalletQuantity, selectedPalletShelf, selectedPalletWeight, labelCompanyId, labelCompanyName, rooms, activeRoomId]);
+
+  const selectedBox = selectedObjectType === 'box' ? boxes.find((b) => b.id === selectedItemId) : null;
+  const boxParent = selectedBox?.parentPalletId ? pallets.find(pallet => pallet.id === selectedBox.parentPalletId) : undefined;
+  const boxShelf = shelves.find(shelf => shelf.id === (boxParent ? boxParent.shelfId : selectedBox?.shelfId));
+  const selectedBoxLocation = [
+    boxShelf ? `${boxShelf.name} · Полка ${(boxParent?.shelfLevel ?? selectedBox?.shelfLevel ?? 0) + 1} · Ячейка ${(boxParent?.position ?? selectedBox?.position ?? 0) + 1}`
+      : (boxParent ? boxParent.groundPosition : selectedBox?.groundPosition) ? 'На полу' : null,
+    boxParent ? normalizePalletName(boxParent.name, pallets.indexOf(boxParent)) : null,
+  ].filter(Boolean).join(' · ') || 'Размещение не задано';
+  const selectedBoxId = selectedBox?.id;
+  const equipment = selectedShelf ?? selectedPallet ?? selectedBox;
+  const equipmentId = equipment?.id;
+  const zoneEditorId = canEditWarehouse && selectedObjectType === 'zone' && !itemInfoOpen ? selectedItemId : null;
+  const openedShelfId = itemInfoOpen && selectedShelfQrValue ? selectedShelf?.id : undefined;
+  useEffect(() => {
+    if (openedShelfId && !readOnly) trackProduct('qr_opened', { object_type: 'rack' });
+  }, [openedShelfId, readOnly]);
+  useEffect(() => {
+    const { selectedTool } = useWarehouseStore.getState();
+    if (!inline) return;
+    if ((equipmentId || zoneEditorId) && selectedTool !== 'move' && selectedTool !== 'rotate' && window.matchMedia('(max-width: 639px)').matches) {
+      setMobileInfoPanelOpen(true);
+    } else if (itemInfoOpen && !equipmentId) {
+      setMobileInfoPanelOpen(false);
+    }
+  }, [equipmentId, zoneEditorId, inline, itemInfoOpen, setMobileInfoPanelOpen]);
 
   useEffect(() => {
-    if (!selectedPallet && !selectedShelf) return;
+    if (!selectedPallet && !selectedShelf && !selectedBoxId) return;
     const templates = loadPrintTemplates();
     const storedId = getSelectedPrintTemplateId();
     setPrintTemplates(templates);
     setSelectedPrintTemplateIdState(templates.some((template) => template.id === storedId) ? storedId : templates[0]?.id || '');
-  }, [selectedPallet?.id, selectedShelf?.id]);
-  const selectedBox = selectedObjectType === 'box' ? boxes.find((b) => b.id === selectedItemId) : null;
+  }, [selectedPallet?.id, selectedShelf?.id, selectedBoxId]);
   const selectedItem = selectedObjectType === 'item' ? items.find((item) => item.id === selectedItemId) : null;
   const selectedSceneObject = selectedObjectType === 'sceneObject' ? sceneObjects.find((object) => object.id === selectedItemId) : null;
   const selectedZone = selectedObjectType === 'zone' ? floorZones.find((zone) => zone.id === selectedItemId) : null;
@@ -576,7 +910,7 @@ export const InfoPanel = ({ objectsPanelEnabled = true }: InfoPanelProps) => {
     const palletById = new Map(pallets.map((pallet) => [pallet.id, pallet]));
     const boxById = new Map(boxes.map((box) => [box.id, box]));
 
-    return Array.from({ length: selectedShelf.beamTiers }, (_, level) => {
+    return activeTiers(selectedShelf).map(level => {
       const levelPallets = selectedPallets.filter((pallet) => pallet.shelfLevel === level);
       const levelBoxes = selectedBoxes.filter((box) => box.shelfLevel === level && !box.parentPalletId);
       const levelItems = selectedShelfItems.filter((item) => {
@@ -593,13 +927,33 @@ export const InfoPanel = ({ objectsPanelEnabled = true }: InfoPanelProps) => {
     });
   }, [boxes, pallets, selectedBoxes, selectedPallets, selectedShelf, selectedShelfItems]);
 
+  const shelfAddress = selectedObjectType === 'shelfLevel' ? parseShelfLevelQrId(selectedItemId)
+    : selectedObjectType === 'shelfSlot' ? parseShelfSlotQrId(selectedItemId) : null;
+  const frontShelf = selectedShelf ?? (shelfAddress && shelves.find(s => s.id === shelfAddress.shelfId));
+  const frontInDrawer = !inline || mobileInfoPanelOpen;
+  const besideCard = !!shelfAddress || !narrowInspector;
+  const preview = frontShelf && !frontHidden && (
+    <ShelfFrontView key={frontShelf.id} shelf={frontShelf}
+      level={shelfAddress?.level ?? (focusedRow?.shelfId === frontShelf.id ? focusedRow.level : undefined)}
+      slot={shelfAddress && 'slot' in shelfAddress ? Number(shelfAddress.slot) : undefined}
+      onHide={() => setFrontHidden(true)}
+      onAddress={(level, slot) => {
+        const { selectedTool, setTool } = useWarehouseStore.getState();
+        if (selectedTool === 'move' || selectedTool === 'rotate') setTool('select');
+        setMobileInfoPanelOpen(false);
+        if (slot === undefined) selectItem(buildShelfLevelQrId(frontShelf.id, level), 'shelfLevel', true);
+        else selectItem(buildShelfSlotQrId(frontShelf.id, level, slot), 'shelfSlot', true);
+      }}
+      onPallet={id => selectItem(id, 'pallet', !inline)}
+    />
+  );
   const totalItems = selectedShelfItems.length;
   const shelfPrintData: PrintObjectData | undefined = selectedShelf ? {
     objectType: 'Стеллаж',
     objectId: selectedShelf.oneCId || selectedShelf.id,
     name: selectedShelf.name,
-    qrValue: selectedShelfQrValue || selectedShelf.id,
-    company: user?.companyName || '',
+    qrValue: selectedShelfQrValue,
+    company: labelCompanyName || '',
     location: `${rooms.find((room) => room.id === (selectedShelf.roomId ?? activeRoomId))?.name || 'Склад'} · Этаж ${(selectedShelf.floorIndex ?? activeFloorIndex) + 1}`,
     dimensions: `${[selectedShelf.width, selectedShelf.depth, getShelfTotalHeight(selectedShelf)].map((meters) => Math.round(meters * 1000)).join('x')} мм`,
     quantity: '',
@@ -641,14 +995,24 @@ export const InfoPanel = ({ objectsPanelEnabled = true }: InfoPanelProps) => {
     if (confirmed) removeFloorZone(zoneId);
   };
 
+  const printBoxesButton = selectedPalletBoxes.length > 0 && (
+    <button type="button" className="pallet-print-boxes" onClick={printPalletBoxes}
+      disabled={printingBoxes || !boxLabels.length}
+      title={warehouseDirty ? 'Дождитесь сохранения склада' : undefined}>
+      <Printer size={16} aria-hidden="true" />
+      {printingBoxes ? 'Подготовка этикеток…' : 'Печать QR всех коробок'}
+      <span>{selectedPalletBoxes.length}</span>
+    </button>
+  );
   const content = (
     <div className="min-h-0 space-y-3">
-      {canEditWarehouse && selectedZone && (
+      {canEditWarehouse && selectedZone && !itemInfoOpen && (
         <div className="rounded-2xl border border-white/70 bg-white/90 p-3 shadow-[0_18px_40px_rgba(15,23,42,0.08)] backdrop-blur-md sm:p-4">
           <div className="mb-3 flex items-start justify-between gap-3">
             <div className="min-w-0">
               <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-slate-500">Площадь зоны</p>
-              <p className="truncate text-xs font-black text-slate-950">{selectedZone.name || 'Зона помещения'}</p>
+              <p className="truncate text-xs font-black text-slate-950">{selectedZone.name || getFloorZoneLabel(selectedZone.kind)}</p>
+              {selectedZone.name && <p className="text-xs text-slate-500">{getFloorZoneLabel(selectedZone.kind)}</p>}
             </div>
             <button
               type="button"
@@ -697,6 +1061,8 @@ export const InfoPanel = ({ objectsPanelEnabled = true }: InfoPanelProps) => {
           <p className="mt-2 text-[11px] leading-relaxed text-slate-500">
             Размер задаётся в метрах. Зона меняется от центра: например 20 × 10 создаёт прямоугольную область 20 м на 10 м.
           </p>
+          <ZoneQrSection zone={selectedZone} zoneArea={selectedZoneArea} zoneWidth={selectedZoneWidth} zoneDepth={selectedZoneDepth}
+            companyId={labelCompanyId} companyName={labelCompanyName} printTemplateControls={printTemplateControls} selectedPrintTemplate={selectedPrintTemplate} />
           <button
             type="button"
             onClick={() => handleRemoveZone(selectedZone.id)}
@@ -779,16 +1145,15 @@ export const InfoPanel = ({ objectsPanelEnabled = true }: InfoPanelProps) => {
                     </span>
                   </div>
                   <div className="mt-1 flex flex-wrap items-center gap-1 text-xs font-medium text-[#58709a]">
-                    <span>{selectedPalletShelf?.name || 'Зона хранения'}</span>
-                    <ChevronRight className="h-4 w-4" />
-                    <span>Ярус {selectedPallet.shelfLevel + 1}</span>
-                    <ChevronRight className="h-4 w-4" />
-                    <span>Слот {selectedPallet.position + 1}</span>
+                    {selectedPalletShelf ? <>
+                      <span>{selectedPalletShelf.name}</span><ChevronRight className="h-4 w-4" />
+                      <span>Ярус {selectedPallet.shelfLevel + 1}</span><ChevronRight className="h-4 w-4" />
+                      <span>Слот {selectedPallet.position + 1}</span>
+                    </> : <span>На полу</span>}
                   </div>
                 </div>
               </div>
-              <div className="ml-auto flex shrink-0 items-start gap-2">
-                {canEditWarehouse && <WarehouseCopyButton id={selectedPallet.id} type="pallet" name={selectedPalletName} />}
+              <div className="ml-auto flex flex-wrap items-start gap-2">
                 <button
                   type="button"
                   onClick={() => {
@@ -849,6 +1214,7 @@ export const InfoPanel = ({ objectsPanelEnabled = true }: InfoPanelProps) => {
                 <button aria-label="Закрыть карточку палеты" onClick={() => selectItem(null)} className="grid h-9 w-9 place-items-center rounded-full bg-[#f4f7fb] text-[#0f172a] transition hover:bg-slate-100">
                   <X className="h-5 w-5" />
                 </button>
+                {inline && canEditWarehouse && <WarehouseCopyButton type="pallet" id={selectedPallet.id} name={selectedPalletName} />}
               </div>
             </div>
 
@@ -897,6 +1263,7 @@ export const InfoPanel = ({ objectsPanelEnabled = true }: InfoPanelProps) => {
                   {[
                     [ArrowRightLeft, 'Переместить', () => undefined],
                     [PlusCircle, 'Добавить товар', () => openAddItemDialog(selectedPallet.id)],
+                    [Box, 'Добавить коробку', () => placePalletBox(selectedPallet.id)],
                     [Pencil, 'Изменить статус', () => setPalletCondition(selectedPallet.id, healthy ? 'damaged' : 'normal')],
                     [History, 'История', () => setPalletHistoryOpen(true)],
                   ].map(([Icon, label, onClick]) => {
@@ -924,6 +1291,8 @@ export const InfoPanel = ({ objectsPanelEnabled = true }: InfoPanelProps) => {
                 printData={selectedPalletPrintData}
                 template={selectedPrintTemplate}
               />
+              <EquipmentQrDetails id={selectedPallet.oneCId} qrValue={selectedPalletQrValue}
+                onSave={canEditWarehouse ? (value) => updatePalletFields(selectedPallet.id, { oneCId: value }) : undefined} />
               <div className="pallet-qr-layout grid min-w-0 gap-4">
                 <div ref={palletQrRef} className="pallet-qr-code grid h-44 w-44 place-items-center rounded-2xl bg-white p-4 shadow-inner ring-1 ring-[#d7e2ef]">
                   <QRCode value={selectedPalletQrValue || selectedPallet.id} size={144} className="h-full w-full" aria-label={`QR-код палеты ${selectedPalletName}`} />
@@ -963,25 +1332,35 @@ export const InfoPanel = ({ objectsPanelEnabled = true }: InfoPanelProps) => {
                 <span className="text-xs font-medium text-[#58709a]">{selectedPalletQuantity} товаров · {selectedPalletBoxes.length} коробок</span>
                 <ChevronRight className="h-5 w-5 rotate-90 text-[#58709a]" />
               </div>
+              {printBoxesButton}
               <div className="pallet-contents-layout grid gap-3">
                 {selectedPalletBoxes.map((box) => (
-                  <div key={box.id} className="flex min-w-0 items-center gap-3 rounded-2xl border border-[#d7e2ef] bg-[#f8fbff] p-3">
+                  <button key={box.id} type="button" onClick={() => selectItem(box.id, 'box', true)} className="flex min-w-0 items-center gap-3 rounded-2xl border border-[#d7e2ef] bg-[#f8fbff] p-3 text-left hover:bg-blue-50">
                     <span className="grid h-12 w-12 shrink-0 place-items-center overflow-hidden rounded-xl bg-[#eef4fb]"><img src={boxReferenceImage} alt="Коробка" className="h-full w-full object-cover" /></span>
                     <span className="min-w-0 flex-1">
                       <span className="block truncate text-sm font-semibold text-[#07134a]">{box.name}</span>
                       <span className="block truncate text-xs font-medium text-[#58709a]">{box.oneCId || box.id}</span>
                     </span>
                     <span className="rounded-full bg-[#eef4ff] px-3 py-1 text-xs font-semibold text-[#07134a]">Коробка</span>
-                  </div>
+                  </button>
                 ))}
                 {selectedPalletItems.map((item) => (
                   <div key={item.id} className="flex min-w-0 items-center gap-3 rounded-2xl border border-[#d7e2ef] bg-[#f8fbff] p-3">
-                    <span className="grid h-12 w-12 shrink-0 place-items-center overflow-hidden rounded-xl bg-[#eef4fb]"><img src={boxReferenceImage} alt="Коробка" className="h-full w-full object-cover" /></span>
+                  <button type="button" aria-label={`Открыть товар ${item.name}`} onClick={() => {
+                    const store = useWarehouseStore.getState();
+                    if (store.selectedTool === 'move' || store.selectedTool === 'rotate') store.setTool('select');
+                    selectItem(item.id, 'item', true);
+                  }} className="flex min-w-0 flex-1 items-center gap-3 text-left hover:text-blue-700">
+                    <span className="grid h-12 w-12 shrink-0 place-items-center rounded-xl bg-[#e6f0ff]"><BrandIcon name="package" size={28} /></span>
                     <span className="min-w-0 flex-1">
                       <span className="block truncate text-sm font-black text-[#07134a]">{item.name}</span>
-                      <span className="block truncate text-xs font-semibold text-[#58709a]">{item.oneCId || 'SKU: —'}</span>
+                      <span className="block truncate text-xs font-semibold text-[#58709a]">Товар{item.oneCId ? ` · ${item.oneCId}` : ''}</span>
                     </span>
                     <span className="rounded-full bg-[#eef4ff] px-3 py-1 text-sm font-black text-[#07134a]">× {item.quantity ?? 1}</span>
+                  </button>
+                  {canEditWarehouse && <button type="button" aria-label={`Удалить товар ${item.name}`} title="Удалить товар" className="rounded-lg p-2 text-rose-700 hover:bg-rose-50" onClick={() => {
+                    if (window.confirm(`Удалить товар «${item.name}» со склада?`)) removeItem(item.id);
+                  }}><Trash2 className="h-4 w-4" /></button>}
                   </div>
                 ))}
                 {!selectedPalletBoxes.length && !selectedPalletItems.length && (
@@ -1009,119 +1388,26 @@ export const InfoPanel = ({ objectsPanelEnabled = true }: InfoPanelProps) => {
       })()}
 
       {selectedBox && (
-        <div className="rounded-2xl border border-white/70 bg-white/90 p-3 shadow-[0_18px_40px_rgba(15,23,42,0.08)] backdrop-blur-md sm:p-4">
-          <div className="mb-3 flex items-start justify-between gap-3">
-            <div className="min-w-0 flex-1">
-              <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-slate-500">Коробка</p>
-              <EditableTitle
-                value={selectedBox.name}
-                onSave={(val) => updateBoxFields(selectedBox.id, { name: val })}
-                canEdit={canEditWarehouse}
-              />
-              <p className="mt-1 text-[11px] text-slate-500">
-                {pallets.find(row => row.id === selectedBox.parentPalletId)?.name ?? (selectedBox.groundPosition ? 'На полу' : selectedBox.shelfId ? 'На стеллаже' : 'Размещение не задано')}
-              </p>
-            </div>
-            <div className="flex shrink-0 items-center gap-1">
-              <button onClick={() => selectItem(selectedBox.id, 'box', true)} className="rounded-full bg-slate-50 p-2 text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900" title="QR коробки">
-                <QrCode className="h-4 w-4" />
-              </button>
-              <button onClick={() => selectItem(null)} className="rounded-full bg-slate-50 p-2 text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900">
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-          </div>
-
-          {canEditWarehouse && (
-            <div className="space-y-3 rounded-2xl border border-slate-200 bg-slate-50 p-3">
-              <button
-                type="button"
-                onClick={() => setBoxCondition(selectedBox.id, selectedBox.condition === 'damaged' ? 'normal' : 'damaged')}
-                className={`min-h-10 w-full rounded-full text-xs font-black ${
-                  selectedBox.condition === 'damaged'
-                    ? 'bg-rose-100 text-rose-700'
-                    : 'bg-emerald-50 text-emerald-700'
-                }`}
-              >
-                {selectedBox.condition === 'damaged' ? 'Коробка сломана' : 'Коробка целая'}
-              </button>
-              <div className="grid grid-cols-3 gap-2">
-                {[
-                  ['Ширина, мм', 'sizeW'],
-                  ['Глубина, мм', 'sizeD'],
-                  ['Высота, мм', 'sizeH'],
-                ].map(([label, key]) => {
-                  const dimKey = key as 'sizeW' | 'sizeD' | 'sizeH';
-                  return <BoxDimensionInput key={`${selectedBox.id}:${dimKey}`} label={label}
-                    value={selectedBox[dimKey]} onCommit={metres => updateBoxFields(selectedBox.id, { [dimKey]: metres })} />;
-                })}
-              </div>
-              <button type="button" onClick={() => openAddItemDialog(selectedBox.id)}
-                className="inline-flex min-h-10 w-full items-center justify-center gap-2 rounded-xl bg-blue-600 px-3 text-xs font-bold text-white hover:bg-blue-700">
-                <PlusCircle className="h-4 w-4" /> Добавить товар в коробку
-              </button>
-              <div className="flex flex-wrap gap-2">
-                <WarehouseCopyButton id={selectedBox.id} type="box" name={selectedBox.name} />
-                <WarehouseBoxPalletButton boxId={selectedBox.id} parentPalletId={selectedBox.parentPalletId} />
-              </div>
-              <label className="block text-xs font-semibold text-slate-700">
-                Переложить существующий товар
-                <select className="mt-1 block w-full rounded-lg border p-2" value={existingItem} onChange={event => setExistingItem(event.target.value)}>
-                  <option value="">Выберите товар без коробки</option>
-                  {items.filter(item => !item.boxId).map(item => <option key={item.id} value={item.id}>{item.name || item.id} · {item.quantity ?? 1} шт. · {item.id}</option>)}
-                </select>
-              </label>
-              <button type="button" disabled={!existingItem} className="min-h-10 w-full rounded-xl border bg-white text-xs font-bold disabled:opacity-50" onClick={() => {
-                if (!moveItemToBox(existingItem, selectedBox.id)) toast.error('Не удалось переложить товар. Проверьте свободное место в коробке.');
-                else selectItem(selectedBox.id, 'box');
-              }}>Переложить в эту коробку</button>
-              <label className="block text-xs font-semibold text-slate-700">
-                Куда переложить содержимое
-                <select className="mt-1 block w-full rounded-lg border p-2" value={unpackTarget} onChange={event => setUnpackTarget(event.target.value)}>
-                  <option value="">Оставить без размещения</option>
-                  {boxes.filter(box => box.id !== selectedBox.id).map(box => <option key={box.id} value={box.id}>{box.name} · {box.id}</option>)}
-                </select>
-              </label>
-              {confirmUnpack ? (
-                <div className="space-y-2 rounded-xl border border-blue-200 bg-blue-50 p-3 text-xs">
-                  <p>Коробка будет удалена. Товары и их количество сохранятся.</p>
-                  <div className="flex flex-wrap gap-2">
-                    <button type="button" className="rounded-lg border bg-white px-3 py-2" onClick={() => setConfirmUnpack(false)}>Отмена</button>
-                    <button type="button" className="rounded-lg bg-blue-600 px-3 py-2 text-white" onClick={() => {
-                      if (!unpackBox(selectedBox.id, unpackTarget || undefined)) {
-                        toast.error('Не удалось разместить содержимое. Проверьте место или выберите другую коробку.');
-                      }
-                      setConfirmUnpack(false);
-                    }}>Подтвердить</button>
-                  </div>
-                </div>
-              ) : (
-                <button type="button" className="min-h-10 w-full rounded-xl border border-blue-200 bg-white text-xs font-bold text-blue-700"
-                  onClick={() => setConfirmUnpack(true)}>Расформировать коробку</button>
-              )}
-              <button onClick={() => { if (window.confirm('Удалить коробку вместе с содержимым?')) removeBox(selectedBox.id); }} className="inline-flex min-h-10 w-full items-center justify-center gap-1 rounded-full border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-bold text-rose-700">
-                <Trash2 className="h-3 w-3" /> Удалить коробку
-              </button>
-            </div>
-          )}
-          <div className="mt-3 rounded-xl border border-slate-200 bg-white p-3">
-            <p className="mb-2 text-xs font-bold text-slate-800">Содержимое · {items.filter(item => item.boxId === selectedBox.id).reduce((sum, item) => sum + (item.quantity ?? 1), 0)} шт.</p>
-            {items.filter(item => item.boxId === selectedBox.id).length === 0
-              ? <p className="text-xs text-slate-500">Коробка пока пуста</p>
-              : items.filter(item => item.boxId === selectedBox.id).map(item => (
-                <button key={item.id} type="button" onClick={() => selectItem(item.id, 'item')}
-                  className="flex w-full items-center justify-between gap-2 border-t border-slate-100 py-2 text-left text-xs first:border-t-0 hover:text-blue-700">
-                  <span className="truncate font-medium">{item.name || 'Без названия'}</span>
-                  <span className="shrink-0 text-slate-500">{item.quantity ?? 1} шт. · {Math.round(item.sizeW * 1000)}×{Math.round(item.sizeD * 1000)}×{Math.round(item.sizeH * 1000)} мм</span>
-                </button>
-              ))}
-          </div>
-        </div>
+        <BoxDetailsCard
+          key={selectedBox.id}
+          box={selectedBox}
+          contents={items.filter(item => item.boxId === selectedBox.id)}
+          location={selectedBoxLocation}
+          printTemplateControls={printTemplateControls}
+          template={selectedPrintTemplate}
+          canEdit={canEditWarehouse}
+          canCopy={inline && canEditWarehouse}
+          companyId={labelCompanyId}
+          companyName={labelCompanyName}
+        />
       )}
 
       {selectedShelf ? (
         <div className="shelf-details-card min-h-0 min-w-0 rounded-2xl border border-[#dce6f2] bg-white p-3 font-['Inter'] shadow-[0_16px_48px_rgba(38,51,68,0.14)] sm:p-4">
-              <div className="shelf-details-heading mb-3 flex flex-wrap items-start justify-between gap-3">
+          {frontHidden && <button type="button" className={shelfViewButton + ' mb-2'} onClick={() => setFrontHidden(false)}>
+            Открыть вид спереди
+          </button>}
+          <div className="shelf-details-heading mb-3 flex flex-wrap items-start justify-between gap-3">
                 <div className="flex min-w-0 items-start gap-3">
                   <div className="grid h-12 w-12 shrink-0 place-items-center rounded-xl bg-[#eef4fb] text-[#263344]">
                     <Grid3X3 className="h-6 w-6" />
@@ -1145,8 +1431,8 @@ export const InfoPanel = ({ objectsPanelEnabled = true }: InfoPanelProps) => {
                   </div>
                 </div>
                 <div className="flex shrink-0 items-center gap-2">
-                  {canEditWarehouse && <WarehouseCopyButton id={selectedShelf.id} type="shelf" name={selectedShelf.name} />}
-                  <button aria-label="Закрыть карточку стеллажа" onClick={() => selectShelf(null)} className="grid h-9 w-9 place-items-center rounded-full bg-slate-50 text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-950">
+                  {inline && canEditWarehouse && <WarehouseCopyButton type="shelf" id={selectedShelf.id} name={selectedShelf.name} />}
+                  <button aria-label="Закрыть карточку стеллажа" onClick={() => { selectShelf(null); setMobileInfoPanelOpen(false); }} className="grid h-9 w-9 place-items-center rounded-full bg-slate-50 text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-950">
                     <X className="h-5 w-5" />
                   </button>
                 </div>
@@ -1171,35 +1457,42 @@ export const InfoPanel = ({ objectsPanelEnabled = true }: InfoPanelProps) => {
           </div>
 
           <div className="mb-3 rounded-xl border border-[#d7e2ef] bg-white/75 p-3">
-            <div className="mb-2 flex items-center gap-2 text-sm font-semibold text-[#07134a]">
-              <BrandIcon name="qr-code" className="h-4 w-4 text-blue-600" />
-              QR-код стеллажа
-            </div>
-            <QrPrintOptions container={shelfQrRef} title={selectedShelf.name} value={selectedShelfQrValue || selectedShelf.id} printData={shelfPrintData} template={selectedPrintTemplate} />
-              <div className="pallet-qr-layout grid min-w-0 gap-4">
-              <div ref={shelfQrRef} className="pallet-qr-code grid h-44 w-44 place-items-center rounded-2xl bg-white p-4 shadow-inner ring-1 ring-[#d7e2ef]">
-                <QRCode value={selectedShelfQrValue || selectedShelf.id} size={144} className="h-full w-full" aria-label={`QR-код стеллажа ${selectedShelf.name}`} />
+            {selectedShelfQrValue ? <>
+              <div className="shelf-qr-details">
+                <EquipmentQrDetails id={selectedShelf.oneCId} qrValue={selectedShelfQrValue}
+                  onSave={canEditWarehouse ? (value) => updateShelfFields(selectedShelf.id, { oneCId: value }) : undefined} />
               </div>
-              <div className="space-y-3">
-                {printTemplateControls}
-                <div className="grid grid-cols-[minmax(0,1fr)_5rem] gap-3">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const value = selectedShelfQrValue || selectedShelf.id;
-                      void printQrSvgDirect(shelfQrRef.current, selectedShelf.name, value, token, shelfPrintData, selectedPrintTemplate);
-                    }}
-                    className="inline-flex h-10 items-center justify-center gap-2 rounded-lg bg-blue-600 text-xs font-semibold text-white shadow-sm hover:bg-blue-700"
-                  >
-                    <BrandIcon name="printer" className="h-4 w-4" />
-                    Печать
-                  </button>
-                  <button type="button" onClick={() => downloadQrSvg(shelfQrRef.current, selectedShelf.name)} className="grid h-10 place-items-center rounded-lg bg-[#eef4fb] text-blue-700 hover:bg-blue-50" aria-label="Скачать QR-код стеллажа" title="Скачать QR-код">
-                    <Download className="h-4 w-4" />
-                  </button>
+              <div className="shelf-qr-print">
+                <div ref={shelfQrRef} className="shelf-qr-image">
+                  <QRCode value={selectedShelfQrValue} size={144} className="h-full w-full" aria-label={`QR-код стеллажа ${selectedShelf.name}`} />
+                </div>
+                <div className="shelf-qr-controls">
+                  {printTemplateControls}
+                  <div className="shelf-qr-actions">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void printQrSvgDirect(shelfQrRef.current, selectedShelf.name, selectedShelfQrValue, token, shelfPrintData, selectedPrintTemplate);
+                      }}
+                      className="inline-flex h-10 items-center justify-center gap-2 rounded-lg bg-blue-600 text-xs font-semibold text-white shadow-sm hover:bg-blue-700"
+                    >
+                      <BrandIcon name="printer" className="h-4 w-4 shrink-0 text-white" />
+                      Печать
+                    </button>
+                    <button type="button" onClick={() => downloadQrSvg(shelfQrRef.current, selectedShelf.name)} className="grid h-10 place-items-center rounded-lg bg-[#eef4fb] text-blue-700 hover:bg-blue-50" aria-label="Скачать QR-код стеллажа" title="Скачать QR-код">
+                      <Download className="h-4 w-4" />
+                    </button>
+                  </div>
                 </div>
               </div>
-            </div>
+              <details key={selectedShelf.id} className="mt-2 rounded-lg border border-slate-200 px-2.5 py-1.5">
+                <summary className="cursor-pointer text-xs font-semibold text-slate-600">Скачивание и настройки печати</summary>
+                <QrPrintOptions container={shelfQrRef} title={selectedShelf.name} value={selectedShelfQrValue} printData={shelfPrintData} template={selectedPrintTemplate} />
+              </details>
+            </> : <div className="space-y-2">
+              {printTemplateControls}
+              <p role="status" className="text-xs text-slate-500">Этикетка появится после сохранения склада.</p>
+            </div>}
           </div>
 
           {canEditWarehouse ? <ShelfSettings key={selectedShelf.id} shelf={selectedShelf} loads={selectedShelfLevelLoadKg} onRemove={() => handleRemoveShelf(selectedShelf.id)} contents={<>
@@ -1257,7 +1550,12 @@ export const InfoPanel = ({ objectsPanelEnabled = true }: InfoPanelProps) => {
                 <div key={level} className="overflow-hidden rounded-2xl border border-[#d7e2ef] border-l-8 border-l-[#8fa0b8] bg-white shadow-[0_8px_22px_rgba(38,51,68,0.05)]">
                   <button
                     type="button"
-                    onClick={() => setOpenShelfLevels((current) => ({ ...current, [level]: !isOpen }))}
+                    aria-expanded={isOpen}
+                    onClick={() => {
+                      const sameRow = focusedRow?.shelfId === selectedShelf.id && focusedRow.level === level;
+                      setFocusedRow({ shelfId: selectedShelf.id, level });
+                      setOpenShelfLevels(current => ({ ...current, [level]: sameRow ? !isOpen : true }));
+                    }}
                     className="flex min-h-16 w-full items-center justify-between gap-3 bg-white px-4 py-3 text-left"
                   >
                     <span className="flex min-w-0 items-center gap-3">
@@ -1475,7 +1773,9 @@ export const InfoPanel = ({ objectsPanelEnabled = true }: InfoPanelProps) => {
 
                       {levelBoxes.map((box) => (
                         <div key={box.id} className="flex items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-white p-3">
-                          <div className="flex min-w-0 items-center gap-3">
+                          <button type="button" onClick={() => selectItem(box.id, 'box', true)}
+                            aria-label={`Открыть карточку коробки: ${box.name || 'Коробка'}`}
+                            className="flex min-w-0 flex-1 items-center gap-3 rounded-xl text-left hover:bg-blue-50 focus-visible:ring-2 focus-visible:ring-blue-600">
                             <span className="h-12 w-12 shrink-0 overflow-hidden rounded-xl bg-[#eef4fb]">
                               <img src={boxReferenceImage} alt="Коробка" className="h-full w-full object-cover" />
                             </span>
@@ -1483,7 +1783,7 @@ export const InfoPanel = ({ objectsPanelEnabled = true }: InfoPanelProps) => {
                               <span className="block truncate text-xs font-semibold text-slate-950">{box.name}</span>
                               <span className="text-[10px] text-slate-500">Слот {box.position + 1}</span>
                             </span>
-                          </div>
+                          </button>
                           <button
                             type="button"
                             onClick={() => setBoxCondition(box.id, box.condition === 'damaged' ? 'normal' : 'damaged')}
@@ -1529,15 +1829,27 @@ export const InfoPanel = ({ objectsPanelEnabled = true }: InfoPanelProps) => {
 
   return (
     <>
-      <div className={`warehouse-info-desktop warehouse-tools-offset pointer-events-none absolute bottom-3 right-3 z-10 hidden min-h-0 flex-col gap-3 overflow-y-auto overscroll-contain pr-1 sm:flex ${selectedShelf || selectedPallet ? 'w-[min(32rem,calc(100vw-2rem))]' : 'w-[min(24rem,calc(100vw-2rem))]'}`}>
+      {boxLabels.length > 0 && <div ref={palletBatchRef} hidden aria-hidden="true">
+        {boxLabels.map(label => <div key={label.qrValue} data-box-label><QRCode value={label.qrValue} size={96}/></div>)}
+      </div>}
+      {!frontInDrawer && besideCard && preview && (
+        <div className="shelf-preview-desktop warehouse-tools-offset pointer-events-none absolute z-10"
+          data-qr-card={shelfAddress ? 'location' : undefined}>{preview}</div>
+      )}
+      {inline && !shelfAddress && <div className={`warehouse-info-desktop warehouse-tools-offset pointer-events-none absolute bottom-3 z-10 hidden min-h-0 flex-col gap-3 overflow-y-auto overscroll-contain sm:flex ${equipment ? 'warehouse-info-desktop--wide' : ''}`}>
+        {!frontInDrawer && !besideCard && preview && <div className="shelf-preview-inline">{preview}</div>}
         {content}
-      </div>
-      <Drawer open={mobileInfoPanelOpen} onOpenChange={setMobileInfoPanelOpen}>
+      </div>}
+      <Drawer open={inline ? mobileInfoPanelOpen && !shelfAddress : !!selectedShelf || (itemInfoOpen && !!equipment)}
+        onOpenChange={(open) => inline ? setMobileInfoPanelOpen(open) : !open && selectItem(null)}>
         <DrawerContent className="max-h-[88dvh] bg-white text-slate-900">
-          <DrawerHeader className="pb-2">
-            <DrawerTitle className="text-slate-950">Панель склада</DrawerTitle>
+          <DrawerHeader className={selectedBox ? "sr-only" : "pb-2"}>
+            <DrawerTitle className="text-slate-950">{selectedBox ? "Карточка коробки" : "Панель склада"}</DrawerTitle>
           </DrawerHeader>
-          <div className="overflow-y-auto p-3 pb-[calc(1rem+env(safe-area-inset-bottom,0px))] sm:p-4">{content}</div>
+          <div className="overflow-y-auto p-3 pb-[calc(1rem+env(safe-area-inset-bottom,0px))] sm:p-4">
+            {frontInDrawer && preview && <div className="mb-3">{preview}</div>}
+            {content}
+          </div>
         </DrawerContent>
       </Drawer>
       {selectedPallet && (

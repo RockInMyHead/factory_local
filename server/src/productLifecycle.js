@@ -35,6 +35,11 @@ export function initProductSchema(db) {
       onboarding_hidden INTEGER NOT NULL DEFAULT 0, onboarding_collapsed INTEGER NOT NULL DEFAULT 0,
       name_prompt_done INTEGER NOT NULL DEFAULT 0, trial_expired_recorded INTEGER NOT NULL DEFAULT 0
     );
+    CREATE TABLE IF NOT EXISTS account_print_templates (
+      user_id INTEGER NOT NULL, company_id INTEGER NOT NULL,
+      revision INTEGER NOT NULL, payload TEXT NOT NULL,
+      PRIMARY KEY (user_id, company_id)
+    );
     CREATE TABLE IF NOT EXISTS product_events (
       id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, account_id INTEGER NOT NULL,
       warehouse_id TEXT, event TEXT NOT NULL, timestamp INTEGER NOT NULL, source TEXT NOT NULL,
@@ -52,7 +57,7 @@ export function initProductSchema(db) {
     );
   `);
 }
-export function createProductLifecycle(db, { now = Date.now } = {}) {
+export function createProductLifecycle(db, { now = Date.now, localWarehouse = false } = {}) {
   const account = (id) =>
     db.prepare("SELECT * FROM product_accounts WHERE company_id=?").get(id);
   function record(
@@ -110,7 +115,7 @@ export function createProductLifecycle(db, { now = Date.now } = {}) {
     }
   }
   function status(companyId) {
-    const a = account(companyId);
+    const a = localWarehouse ? null : account(companyId);
     const paid = !!(a?.plan && a.paid_until > now());
     const expired = !!(a?.trial_ends_at && a.trial_ends_at <= now() && !paid);
     const steps = companyId
@@ -143,7 +148,7 @@ export function createProductLifecycle(db, { now = Date.now } = {}) {
         namePromptDone: a ? !!a.name_prompt_done : true,
       },
       activatedAt: a?.activated_at ?? null,
-      pricing: plans,
+      ...(!localWarehouse && { pricing: plans }),
     };
   }
   function enroll(user, consent, from) {
@@ -151,7 +156,7 @@ export function createProductLifecycle(db, { now = Date.now } = {}) {
       const t = now();
       db.prepare(
         "INSERT INTO product_accounts(company_id,registered_at,trial_ends_at) VALUES(?,?,?)",
-      ).run(user.companyId, t, t + plans.trialDays * DAY);
+      ).run(user.companyId, t, localWarehouse ? null : t + plans.trialDays * DAY);
       setConsent(user.sub ?? user.id, consent === true);
       record(user, "signup_completed", {
         marketing_consent: consent === true,
@@ -160,7 +165,7 @@ export function createProductLifecycle(db, { now = Date.now } = {}) {
             ? from.replace(/[^a-z0-9_-]/gi, "").slice(0, 80)
             : "",
       });
-      record(user, "trial_started", {
+      if (!localWarehouse) record(user, "trial_started", {
         trial_ends_at: t + plans.trialDays * DAY,
       });
       record(user, "warehouse_created", { is_default: true }, "room_main");
@@ -275,12 +280,84 @@ export function createProductLifecycle(db, { now = Date.now } = {}) {
       )
         record(user, "warehouse_renamed", {}, room.id, source);
   }
-  return { account, record, status, enroll, guard, setConsent, recordSnapshot };
+  return { account, record, status, enroll, guard, setConsent, recordSnapshot, localWarehouse };
 }
+const printFieldKeys = new Set([
+  "objectType", "objectId", "name", "qrValue", "company", "location",
+  "dimensions", "quantity", "batchNumber", "weight", "contentsCount", "printedAt",
+]);
+const printElementKinds = new Set(["field", "qr", "text", "rect"]);
+const printFontWeights = new Set(["400", "700", "900"]);
+const printAlignments = new Set(["left", "center", "right"]);
+const printNumber = (value, min, max) => Number.isFinite(value) && value >= min && value <= max;
+const printString = (value, max) => typeof value === "string" && value.length <= max;
+const printId = value => printString(value, 160) && value.length > 0;
+const distinctPrintIds = rows => new Set(rows.map(row => row?.id)).size === rows.length;
+
+function checkPrintTemplates(templates, selectedId) {
+  if (!Array.isArray(templates) || !templates.length || templates.length > 128 ||
+      !distinctPrintIds(templates) || !printString(selectedId, 160) ||
+      !templates.some(template => template?.id === selectedId)) return false;
+  return templates.every(template => template && printId(template.id) &&
+    printString(template.name, 256) && printNumber(template.paperWidthMm, 20, 210) &&
+    printNumber(template.paperHeightMm, 15, 297) && Array.isArray(template.elements) &&
+    template.elements.length <= 256 && distinctPrintIds(template.elements) &&
+    template.elements.every(element => element && printId(element.id) &&
+      printElementKinds.has(element.kind) && printNumber(element.x, 0, template.paperWidthMm) &&
+      printNumber(element.y, 0, template.paperHeightMm) &&
+      printNumber(element.width, 0.1, template.paperWidthMm) &&
+      printNumber(element.height, 0.1, template.paperHeightMm) &&
+      printNumber(element.fontSize, 1.8, 20) &&
+      printFontWeights.has(element.fontWeight) && printAlignments.has(element.align) &&
+      (element.fieldKey === undefined || printFieldKeys.has(element.fieldKey)) &&
+      (element.kind !== "field" || printFieldKeys.has(element.fieldKey)) &&
+      (element.text === undefined || printString(element.text, 5000))));
+}
+
+function installPrintTemplateRoutes(app, db, authMiddleware) {
+  const account = req => [Number(req.user.sub ?? req.user.id), Number(req.user.companyId ?? 0)];
+  const read = db.prepare("SELECT revision, payload FROM account_print_templates WHERE user_id=? AND company_id=?");
+  const save = db.prepare(`
+    INSERT INTO account_print_templates (user_id,company_id,revision,payload) VALUES (?,?,1,?)
+    ON CONFLICT (user_id,company_id) DO UPDATE SET revision=account_print_templates.revision+1, payload=excluded.payload
+      WHERE account_print_templates.revision=?
+  `);
+  const respond = (res, scope) => {
+    res.set("Cache-Control", "private, no-store");
+    const row = read.get(...scope);
+    return res.json({ accountKey: scope.join(":"), revision: row?.revision ?? 0, ...(row ? JSON.parse(row.payload) : { templates: [], selectedId: "" }) });
+  };
+  app.get("/api/product/print-templates", authMiddleware, (req, res) => respond(res, account(req)));
+  app.put("/api/product/print-templates", authMiddleware, (req, res) => {
+    const scope = account(req);
+    const { accountKey, revision, templates, selectedId } = req.body ?? {};
+    if (accountKey !== scope.join(":")) return res.status(403).json({ error: "Аккаунт изменился" });
+    if (!Number.isSafeInteger(revision) || revision < 0 || !checkPrintTemplates(templates, selectedId))
+      return res.status(400).json({ error: "Проверьте параметры шаблонов" });
+    // Persist only fields used to render the label.
+    const normalized = templates.map(({ id, name, paperWidthMm, paperHeightMm, elements }) => ({
+      id, name, paperWidthMm, paperHeightMm,
+      elements: elements.map(({ id, kind, x, y, width, height, fieldKey, text, fontSize, fontWeight, align }) => ({
+        id, kind, x, y, width, height, fieldKey, text, fontSize, fontWeight, align,
+      })),
+    }));
+    const payload = JSON.stringify({ templates: normalized, selectedId });
+    if (Buffer.byteLength(payload) > 1024 * 1024)
+      return res.status(400).json({ error: "Слишком много данных в шаблонах" });
+    // Revision zero may create a row. A stale nonzero revision must not create one.
+    if (revision !== 0 && !read.get(...scope))
+      return res.status(409).json({ error: "Шаблоны изменились в другом окне" });
+    if (!save.run(...scope, payload, revision).changes)
+      return res.status(409).json({ error: "Шаблоны изменились в другом окне" });
+    return respond(res, scope);
+  });
+}
+
 export function installProductRoutes(
   app,
   { db, product, authMiddleware, adminOnly, notifyRequest },
 ) {
+  installPrintTemplateRoutes(app, db, authMiddleware);
   app.get("/api/product/status", authMiddleware, (req, res) =>
     res.json(product.status(req.user.companyId)),
   );
@@ -351,6 +428,7 @@ export function installProductRoutes(
     product.setConsent(row.user_id, false);
     res.type("text").send("Письма с подсказками по настройке отключены");
   });
+  if (product.localWarehouse) return;
   app.get(
     "/api/admin/product-accounts",
     authMiddleware,

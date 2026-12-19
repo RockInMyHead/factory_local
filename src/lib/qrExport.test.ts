@@ -3,6 +3,8 @@ import { printQrSvgDirect } from './qrExport';
 import { printerErrorMessage } from './printerErrors';
 import { printRawNetworkTspl, RAW_PRINTER_IP_STORAGE_KEY, RAW_PRINTER_PORT_STORAGE_KEY } from './localPrinter';
 
+// These cases exercise the legacy print bridge. Local discovery has a separate suite.
+vi.mock('./localWarehouse', () => ({ localWarehouse: false }));
 vi.mock('./localPrinter', async (importOriginal) => ({
   ...await importOriginal<typeof import('./localPrinter')>(),
   printRawNetworkTspl: vi.fn(),

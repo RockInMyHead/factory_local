@@ -45,6 +45,62 @@ describe('copy placement',()=>{
     expect(store().boxes).toHaveLength(3);
   });
 
+  it('assigns each copy the next available box number even after earlier numbers were removed', () => {
+    place({ boxes:[{...box,name:'Коробка 7'},{...box,id:'previous',name:'Коробка 42 — копия',groundPosition:[4,4]}] });
+    expect(store().startCopyPreview({...boxRequest,contents:false})).toBe(true);
+    expect(store().confirmCopyPreview()).toBe('placed');
+    expect(store().boxes.map(row => row.name)).toEqual(['Коробка 7','Коробка 42 — копия','Коробка 43','Коробка 44']);
+  });
+
+  it('keeps the box 1C code while assigning separate sequential QR identities', () => {
+    place({boxes:[{...box,id:'obj_50',name:'Коробка 50',oneCId:'BOX-050'}]});
+    expect(store().startCopyPreview({...boxRequest,id:'obj_50',contents:false})).toBe(true);
+    expect(store().confirmCopyPreview()).toBe('placed');
+    expect(store().boxes.map(({id,oneCId})=>[id,oneCId])).toEqual([
+      ['obj_50','BOX-050'],['obj_51','BOX-050'],['obj_52','BOX-050'],
+    ]);
+  });
+
+  it('unpacks without deleting the contents and can place the same item on the floor', () => {
+    place({boxes:[box],items:[cargo]});
+    expect(store().unpackBox(box.id)).toBe(true);
+    expect(store().boxes).toEqual([]);
+    expect(store().items[0]).toMatchObject({
+      id:cargo.id, quantity:cargo.quantity, batchNumber:cargo.batchNumber, oneCId:cargo.oneCId,
+      boxId:null, groundPosition:null, pendingPlacement:[0,0],
+    });
+    expect(store().placePendingItemOnFloor(cargo.id)).toBe(true);
+    expect(store().items[0]).toMatchObject({id:cargo.id,groundPosition:[0,0],pendingPlacement:null});
+    expect(store().undoLastChange()).toBe(true);
+    expect(store().undoLastChange()).toBe(true);
+    expect(store().boxes).toEqual([box]);
+    expect(store().items).toEqual([cargo]);
+  });
+
+  it('moves a single floor ghost without moving its peers and rejects occupied positions', () => {
+    place({boxes:[box]});
+    expect(store().startCopyPreview({...boxRequest,contents:false})).toBe(true);
+    const other=store().copyPreview?.destinations[1];
+    expect(store().moveCopyGhost(0,[3,3])).toBe(true);
+    expect(store().copyPreview?.destinations[1]).toEqual(other);
+    expect(store().boxes).toEqual([box]);
+    expect(store().moveCopyGhost(0,[0,0])).toBe(false);
+    expect(store().confirmCopyPreview()).toBe('placed');
+    expect(store().boxes[1].groundPosition).toEqual([3,3]);
+  });
+
+  it.each([false,true])('removes a box from a pallet to the floor without losing stock, rack=%s', onRack => {
+    const parent={...pallet,shelfId:onRack?shelf.id:null,groundPosition:onRack?null:[2,2] as [number,number]};
+    const loaded={...box,parentPalletId:parent.id,shelfId:parent.shelfId,groundPosition:null};
+    place({boxes:[loaded],pallets:[parent],items:[cargo],shelves:onRack?[shelf]:[]});
+    expect(store().moveBoxToFloor(box.id,onRack?[0,0]:[2,2])).toBe(false);
+    expect(store().moveBoxToFloor(box.id,[5,5])).toBe(true);
+    expect(store().boxes[0]).toMatchObject({id:box.id,parentPalletId:null,shelfId:null,groundPosition:[5,5]});
+    expect(store().items[0]).toMatchObject({id:cargo.id,boxId:box.id,quantity:cargo.quantity,oneCId:cargo.oneCId});
+    expect(store().undoLastChange()).toBe(true);
+    expect(store().boxes).toEqual([loaded]);
+  });
+
   it('recomputes stale placement and keeps confirmation atomic',()=>{
     place({boxes:[box]});
     expect(store().startCopyPreview(boxRequest)).toBe(true);
@@ -170,4 +226,26 @@ describe('copy placement',()=>{
     expect(store().shelves).toHaveLength(3);
     expect(store().pallets).toHaveLength(1);
   });
+});
+
+it('numbers copies after the highest existing box including old copy suffixes', () => {
+  place({boxes:[{...box,name:'Коробка 27 — копия'}],floorZones:[
+    {id:'store',roomId,kind:'storage',minX:-2,maxX:2,minZ:-1,maxZ:1},
+  ]});
+  expect(store().startCopyPreview(boxRequest)).toBe(true);
+  expect(store().confirmCopyPreview()).toBe('placed');
+  expect(store().boxes.map(row => row.name)).toEqual(['Коробка 27 — копия','Коробка 28','Коробка 29']);
+  store().selectItem('box','box');
+  expect(store().copySelectedObject()).toBe(true);
+  expect(store().pasteCopiedObject()).toBe(true);
+  expect(store().boxes.at(-1)?.name).toBe('Коробка 30');
+});
+
+it('restores a lower tier with its dimensions and keeps the upper pallet attached', () => {
+  place({ shelves: [{...shelf, levelHeights: [1, 2, 1.5]}], pallets: [{...pallet, shelfLevel: 2}] });
+  expect(store().removeShelfLevel(shelf.id, 0).status).toBe('removed');
+  expect(store().pallets[0].shelfLevel).toBe(1);
+  store().restoreShelfLevel(shelf.id);
+  expect(store().shelves[0].levelHeights).toEqual([1, 2, 1.5]);
+  expect(store().pallets[0].shelfLevel).toBe(2);
 });

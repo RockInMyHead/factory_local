@@ -1,3 +1,5 @@
+import { getLocationGrid, getLocationLabelId, isWarehouseLocationValid, parseWarehouseLocation, reconcileLocationLabel } from './warehouseLocations.js';
+import { readWarehouseLabels, reconcileWarehouseLabels, parseWarehouseLabel, resolveWarehouseLabel } from './warehouseLabels.js';
 /**
  * Склад в SQLite: стеллажи, палеты, товары, метаданные (счётчик id, слои, пресет).
  */
@@ -841,6 +843,23 @@ function getShelfTotalHeightFromRow(row) {
   return normalizeShelfLevelHeightsForDb(row?.level_heights, row?.beam_tiers, row?.level_height).reduce((sum, h) => sum + h, 0);
 }
 
+function tierConflict(message) {
+  return Object.assign(new Error(message), { code: 'TIER_CONFLICT' });
+}
+
+function readRemovedLevels(value, tiers) {
+  if (typeof value === 'string') {
+    try {
+      value = JSON.parse(value);
+    } catch {
+      return [];
+    }
+  }
+  if (!Array.isArray(value)) return [];
+  return [...new Set(value.filter(level => Number.isInteger(level) && level >= 0 && level < tiers))]
+    .slice(0, Math.max(0, tiers - 1));
+}
+
 export function rowToShelf(row) {
   return {
     id: row.id,
@@ -1034,9 +1053,28 @@ export function getWarehouseState(db, companyId) {
   }
 
   const inferredNext = nextIdFromIds([...shelfRows, ...palletRows, ...boxRows, ...itemRows]);
+  const labels = readWarehouseLabels(db, companyId, meta.object_labels ?? null);
+  const locations = JSON.parse(meta.shelf_locations || '{}');
+  const objectLinks = JSON.parse(meta.object_onec_ids || '{}');
+  for (const shelf of shelves) {
+    const location = locations[shelf.id];
+    shelf.removedLevels = readRemovedLevels(location?.removedLevels, shelf.beamTiers);
+    shelf.labelId = labels.shelf[shelf.id];
+    shelf.locationLabelId = getLocationLabelId(shelf.labelId, location);
+  }
+  for (const pallet of pallets) pallet.labelId = labels.pallet[pallet.id];
+  for (const row of [...shelves, ...pallets, ...boxes]) row.oneCId = objectLinks[row.id] || '';
   const itemOneCIds = JSON.parse(meta.item_onec_ids || '{}');
+  const tierHistory = JSON.parse(meta.removed_tier_history || '{}');
+  for (const shelf of shelves) shelf.removedTierHistory = tierHistory[shelf.id] ?? [];
+  const batches = JSON.parse(meta.item_batch_numbers || '{}');
+  const hiddenForSales = new Set(JSON.parse(meta.item_hidden_for_sales || '[]'));
+  const pendingPlacements = JSON.parse(meta.pending_item_placements || '{}');
   for (const item of items) {
     item.oneCId = typeof itemOneCIds[item.id] === 'string' ? itemOneCIds[item.id] : '';
+    item.batchNumber = typeof batches[item.id] === 'string' ? batches[item.id] : '';
+    item.hiddenForSales = hiddenForSales.has(item.id);
+    if (!item.boxId && !item.palletId && !item.shelfId && !item.groundPosition && Array.isArray(pendingPlacements[item.id])) item.pendingPlacement = pendingPlacements[item.id];
   }
 
   const storedNext = Math.max(1, parseInt(meta.next_obj_id || '1', 10) || 1);
@@ -1059,8 +1097,13 @@ export function getWarehouseState(db, companyId) {
     sceneObjects,
     warehouse2DPlans,
     clientSavedAt,
+    revision: Number(meta.state_revision || 0),
     productionStockVersion:productionStockVersion(db,companyId),
   };
+}
+
+export function getWarehouseSalesItems(db, companyId) {
+  return getWarehouseState(db, companyId)?.items.filter(item => !item.hiddenForSales) ?? [];
 }
 
 export function saveWarehouseState(db, companyId, body) {
@@ -1147,10 +1190,28 @@ export function saveWarehouseState(db, companyId, body) {
   `);
 
   const tx = db.transaction(() => {
-    // Older clients can omit the link. An explicit empty value still clears it.
-    const previousLinks = JSON.parse(db.prepare(
-      "SELECT value FROM warehouse_meta WHERE company_id = ? AND key = 'item_onec_ids'"
-    ).get(companyId)?.value || '{}');
+    // Serialize saves for the same company before comparing snapshot revisions.
+    db.lockWarehouse?.(companyId);
+    const previousMeta = Object.fromEntries(db.prepare('SELECT key, value FROM warehouse_meta WHERE company_id = ?').all(companyId).map(r => [r.key, r.value]));
+    const previousTiers = JSON.parse(previousMeta.removed_tier_history || '{}');
+    const previousPending = JSON.parse(previousMeta.pending_item_placements || '{}');
+    const previousHidden = new Set(JSON.parse(previousMeta.item_hidden_for_sales || '[]'));
+    const revision = Number(previousMeta.state_revision || 0);
+    if (body.revision !== undefined && body.revision !== revision) {
+      throw Object.assign(new Error('Склад изменён на другом устройстве. Обновите данные перед сохранением.'), {code:'STALE_WAREHOUSE_SNAPSHOT'});
+    }
+    const previousLinks = JSON.parse(previousMeta.item_onec_ids || '{}');
+    const previousLocations = JSON.parse(previousMeta.shelf_locations || '{}');
+    const previousLabels = readWarehouseLabels(db, companyId, previousMeta.object_labels ?? null);
+    const labels = reconcileWarehouseLabels(previousLabels, shelves, pallets);
+    const previousShelves = new Map(db.prepare('SELECT * FROM shelves WHERE company_id = ?').all(companyId).map(r => [r.id,r]));
+    const locations = Object.create(null);
+    const itemIdSet = new Set(items.map(i => String(i.id)));
+    const retiring = shelves.some(s => s.removedLevels?.length);
+    const priorRows = table => retiring ? db.prepare(`SELECT * FROM ${table} WHERE company_id = ?`).all(companyId) : [];
+    const previousPallets = priorRows('pallets');
+    const previousBoxes = priorRows('boxes');
+    const previousItems = priorRows('items');
     // Multi-tenant cleanup
     assertProductionWarehouseSnapshot(db,companyId,body,items);
     db.prepare('DELETE FROM warehouse_meta WHERE company_id = ? OR company_id IS NULL').run(companyId);
@@ -1162,6 +1223,36 @@ export function saveWarehouseState(db, companyId, body) {
     for (const s of shelves) {
       const pos = Array.isArray(s.position) ? s.position : [0, 0, 0];
       const beamTiers = Math.max(1, Math.min(14, Math.floor(Number(s.beamTiers) || 1)));
+      const id = String(s.id);
+      const prior = previousShelves.get(String(s.id));
+      const priorRemoved = readRemovedLevels(previousLocations[id]?.removedLevels, prior?.beam_tiers);
+      const removedLevels = readRemovedLevels(s.removedLevels ?? priorRemoved, beamTiers);
+      if (priorRemoved.length && beamTiers < prior.beam_tiers) {
+        throw tierConflict('Нельзя перенумеровать ярусы стеллажа после удаления яруса.');
+      }
+      const isOnRemovedTier = row => String(row.shelfId) === String(s.id) && removedLevels.includes(Number(row.shelfLevel ?? 0));
+      const retiredNow = new Set(removedLevels.filter(level => !priorRemoved.includes(level)));
+      if (retiredNow.size) {
+        const wasOnTier = row => row.shelf_id === id && retiredNow.has(Number(row.shelf_level ?? 0));
+        const loadedPallets = previousPallets.filter(wasOnTier);
+        const palletIds = new Set(loadedPallets.map(row => row.id));
+        const loadedBoxes = previousBoxes.filter(row =>
+          row.parent_pallet_id ? palletIds.has(row.parent_pallet_id) : wasOnTier(row));
+        const boxIds = new Set(loadedBoxes.map(row => row.id));
+        const wouldDeleteStock =
+          loadedPallets.some(row => !palletIdSet.has(row.id)) ||
+          loadedBoxes.some(row => !boxIdSet.has(row.id)) ||
+          previousItems.some(row => !itemIdSet.has(row.id) && (
+            palletIds.has(row.pallet_id) || boxIds.has(row.box_id) ||
+            (!row.pallet_id && !row.box_id && wasOnTier(row))
+          ));
+        if (wouldDeleteStock) throw tierConflict('Перед удалением яруса переместите размещённый на нём груз.');
+      }
+      if (removedLevels.length && (pallets.some(isOnRemovedTier) ||
+          boxes.some(row => !row.parentPalletId && isOnRemovedTier(row)) ||
+          items.some(row => !row.boxId && !row.palletId && isOnRemovedTier(row)))) {
+        throw tierConflict('Перед удалением яруса переместите размещённый на нём груз.');
+      }
       const levelHeight = Math.min(3.5, Math.max(0.55, Number(s.levelHeight) || 1.8));
       const rackType = String(s.rackType || 'r1300');
       insShelf.run({
@@ -1186,6 +1277,14 @@ export function saveWarehouseState(db, companyId, body) {
         slot_columns_by_level: JSON.stringify(normalizeShelfSlotAxisListForDb(s.slotColumnsByLevel, beamTiers)),
         slot_rows_by_level: JSON.stringify(normalizeShelfSlotAxisListForDb(s.slotRowsByLevel, beamTiers)),
       });
+      const next = { ...s, beamTiers, width: Number(s.width) || 3.5, depth: Number(s.depth) || 1.2,
+        levelHeights: normalizeShelfLevelHeightsForDb(s.levelHeights, beamTiers, levelHeight),
+        slotColumns: normalizeShelfSlotAxisForDb(s.slotColumns), slotRows: normalizeShelfSlotAxisForDb(s.slotRows),
+        slotColumnsByLevel: normalizeShelfSlotAxisListForDb(s.slotColumnsByLevel, beamTiers),
+        slotRowsByLevel: normalizeShelfSlotAxisListForDb(s.slotRowsByLevel, beamTiers) };
+      const location = reconcileLocationLabel(prior && rowToShelf(prior), next, previousLocations[id],
+        previousLabels.shelf[id], labels.shelf[id], s.locationEditId);
+      locations[id] = { removedLevels, location_label_id: location.labelId, location_edit_id: location.editId };
     }
 
     for (const p of pallets) {
@@ -1272,7 +1371,30 @@ export function saveWarehouseState(db, companyId, body) {
       .map(item => [String(item.id), typeof item.oneCId === 'string'
         ? item.oneCId.trim() : previousLinks[String(item.id)] || ''])
       .filter(([, id]) => id));
+    const saveField = (key, rows, field) => {
+      const prior = JSON.parse(previousMeta[key] || '{}');
+      const values = rows.map(row => [row.id, typeof row[field] === 'string'
+        ? row[field].trim().slice(0, 120) : prior[row.id]]).filter(([, value]) => value);
+      upsertMeta.run(companyId, key, JSON.stringify(Object.fromEntries(values)));
+    };
+    saveField('item_batch_numbers', items, 'batchNumber');
+    saveField('object_onec_ids', [...shelves, ...pallets, ...boxes], 'oneCId');
+    upsertMeta.run(companyId, 'object_labels', JSON.stringify(labels));
+    upsertMeta.run(companyId, 'shelf_locations', JSON.stringify(locations));
     upsertMeta.run(companyId, 'item_onec_ids', JSON.stringify(itemOneCIds));
+    const histories = Object.fromEntries(shelves.map(s => {
+      const history = s.removedTierHistory ?? previousTiers[s.id];
+      return [s.id, Array.isArray(history) ? history.filter(t => t && Number.isInteger(t.level) &&
+        t.level >= 0 && t.level < 14 && Number.isFinite(t.height) && Number.isFinite(t.limit)).slice(-14) : []];
+    }));
+    upsertMeta.run(companyId, 'removed_tier_history', JSON.stringify(histories));
+    const hiddenIds = items.filter(item => item.hiddenForSales === true ||
+      (typeof item.hiddenForSales !== 'boolean' && previousHidden.has(String(item.id)))).map(item => String(item.id));
+    upsertMeta.run(companyId, 'item_hidden_for_sales', JSON.stringify(hiddenIds));
+    const pending = Object.fromEntries(items.filter(item => !item.boxId && !item.palletId && !item.shelfId && !item.groundPosition)
+      .map(item => [String(item.id), item.pendingPlacement === undefined ? previousPending[item.id] : item.pendingPlacement])
+      .filter(([, point]) => Array.isArray(point) && point.length === 2 && point.every(Number.isFinite)));
+    upsertMeta.run(companyId, 'pending_item_placements', JSON.stringify(pending));
     upsertMeta.run(companyId, 'next_obj_id', String(nextId));
     upsertMeta.run(companyId, 'layer_add_targets', JSON.stringify(layerAddTargetByPallet));
     upsertMeta.run(companyId, 'pending_item_dims', JSON.stringify(pendingItemDims));
@@ -1283,6 +1405,7 @@ export function saveWarehouseState(db, companyId, body) {
     upsertMeta.run(companyId, 'active_floor_index', String(activeFloorIndex));
     upsertMeta.run(companyId, 'scene_objects', JSON.stringify(sceneObjects));
     upsertMeta.run(companyId, 'warehouse_2d_plans', JSON.stringify(warehouse2DPlans));
+    upsertMeta.run(companyId, 'state_revision', String(revision + 1));
     upsertMeta.run(companyId, 'client_saved_at', String(clientSavedAt));
   });
 
@@ -1622,10 +1745,54 @@ function withMobileMap(db, companyId, payload) {
   };
 }
 
+function getMobileWarehouseLocation(db, companyId, location) {
+  if (location?.companyId !== Number(companyId)) return null;
+  const state = getWarehouseState(db, companyId);
+  const shelf = state.shelves.find(s => location.shelfId ? s.id === location.shelfId : s.locationLabelId === location.labelId);
+  const { level, slot } = location;
+  if (!isWarehouseLocationValid(shelf, level, slot)) return null;
+  const atLocation = (row, index) => row.shelfId === shelf.id && (row.shelfLevel ?? 0) === level && (slot === null || (index ?? 0) === slot);
+  const contents = [
+    ...state.pallets.filter(p => atLocation(p,p.position)).map(({id,name}) => ({objectType:'pallet',id,name})),
+    ...state.boxes.filter(b => !b.parentPalletId && atLocation(b,b.position)).map(({id,name}) => ({objectType:'box',id,name})),
+    ...state.items.filter(i => !i.palletId && !i.boxId && atLocation(i,i.shelfSlot)).map(({id,name,quantity}) => ({objectType:'item',id,name,quantity})),
+  ];
+  const locationName = `Ярус ${level + 1}${slot === null ? '' : ` · ячейка ${slot + 1}`}`;
+  const [columns, rows] = getLocationGrid(shelf, level);
+  const dx = slot === null ? 0 : shelf.width * ((slot % columns + 0.5) / columns - 0.5);
+  const dz = slot === null ? 0 : shelf.depth * ((Math.floor(slot / columns) + 0.5) / rows - 0.5);
+  const angle = shelf.rotation || 0;
+  return {
+    objectType: 'shelf',
+    item: {
+      id: shelf.id, name: `${shelf.name} · ${locationName.toLowerCase()}`, description: '', quantity: contents.length,
+      sizeW: slot === null ? shelf.width : shelf.width / columns,
+      sizeD: slot === null ? shelf.depth : shelf.depth / rows,
+      sizeH: shelf.levelHeights[level], weightKg: 0, createdAt: '',
+      groundPosition: [shelf.position[0] + dx * Math.cos(angle) + dz * Math.sin(angle), shelf.position[2] - dx * Math.sin(angle) + dz * Math.cos(angle)],
+      location: locationName, contents,
+    },
+    floorZones: state.floorZones,
+    map: { shelves: state.shelves, pallets: state.pallets, boxes: state.boxes, items: state.items, floorZones: state.floorZones, floorPlan: state.floorPlan },
+  };
+}
+
 export function getMobileItemInfo(db, companyId, code) {
-  const lookup = normalizeItemLookupCode(code);
-  if (!companyId || !lookup) return null;
-  const row = db.prepare(`
+  const normalized = normalizeItemLookupCode(code);
+  if (!companyId || !normalized) return null;
+  if (normalized.startsWith('warehouse-location:')) return getMobileWarehouseLocation(db, companyId, parseWarehouseLocation(normalized));
+  const legacy = /^shelf-level:(.+):(\d+)$/.exec(normalized) || /^shelf-slot:(.+):(\d+):(\d+)$/.exec(normalized);
+  if (legacy) return getMobileWarehouseLocation(db, companyId, {
+    companyId: Number(companyId), shelfId: legacy[1], level: Number(legacy[2]), slot: legacy[3] == null ? null : Number(legacy[3]),
+  });
+  const object = /^warehouse-object:([1-9]\d*):(item|box|zone):(.+)$/.exec(normalized);
+  if (normalized.startsWith('warehouse-object:') && (!object || Number(object[1]) !== Number(companyId))) return null;
+  const type = object?.[2];
+  const label = parseWarehouseLabel(normalized);
+  const exact = Boolean(object || label);
+  const lookup = normalized.startsWith('warehouse-label:') ? resolveWarehouseLabel(db, companyId, label) : object?.[3] ?? normalized;
+  if (!lookup) return null;
+  const row = label || (type && type !== 'item') ? null : db.prepare(`
     SELECT
       i.*,
       p.name AS pallet_name,
@@ -1654,13 +1821,18 @@ export function getMobileItemInfo(db, companyId, code) {
     LEFT JOIN pallets bp ON bp.company_id = b.company_id AND bp.id = b.parent_pallet_id
     LEFT JOIN shelves bs ON bs.company_id = bp.company_id AND bs.id = bp.shelf_id
     LEFT JOIN shelves s ON s.company_id = i.company_id AND s.id = COALESCE(p.shelf_id, b.shelf_id, i.shelf_id)
-    WHERE i.company_id = ? AND (i.id = ? OR i.name = ?)
+    WHERE i.company_id = ? AND (i.id = ? OR (? = 0 AND i.name = ?))
     ORDER BY CASE WHEN i.name = ? THEN 0 ELSE 1 END, i.created_at DESC
     LIMIT 1
-  `).get(companyId, lookup, lookup, lookup);
+  `).get(companyId, lookup, Number(exact), lookup, lookup);
   const item = rowToMobileItem(row);
+  if (item) {
+    const batches = db.prepare("SELECT value FROM warehouse_meta WHERE company_id = ? AND key = 'item_batch_numbers'").get(companyId);
+    item.batchNumber = JSON.parse(batches?.value || '{}')[item.id] || '';
+  }
   if (!item) {
-    const boxRow = db.prepare(`
+    if (type === 'item') return null;
+    const boxRow = label || type === 'zone' ? null : db.prepare(`
       SELECT
         b.*,
         s.name AS shelf_name,
@@ -1677,10 +1849,10 @@ export function getMobileItemInfo(db, companyId, code) {
       LEFT JOIN shelves s ON s.company_id = b.company_id AND s.id = b.shelf_id
       LEFT JOIN pallets p ON p.company_id = b.company_id AND p.id = b.parent_pallet_id
       LEFT JOIN shelves ps ON ps.company_id = p.company_id AND ps.id = p.shelf_id
-      WHERE b.company_id = ? AND (b.id = ? OR b.name = ?)
+      WHERE b.company_id = ? AND (b.id = ? OR (? = 0 AND b.name = ?))
       ORDER BY CASE WHEN b.name = ? THEN 0 ELSE 1 END, b.id DESC
       LIMIT 1
-    `).get(companyId, lookup, lookup, lookup);
+    `).get(companyId, lookup, Number(exact), lookup, lookup);
     const box = rowToMobileBox(boxRow);
     if (box) {
       return withMobileMap(db, companyId, {
@@ -1689,14 +1861,15 @@ export function getMobileItemInfo(db, companyId, code) {
         floorZones: getCompanyFloorZones(db, companyId),
       });
     }
-    const palletRow = db.prepare(`
+    if (type === 'box') return null;
+    const palletRow = type || label?.type === 'shelf' ? null : db.prepare(`
       SELECT p.*, s.name AS shelf_name, s.pos_x AS shelf_pos_x, s.pos_z AS shelf_pos_z, s.width AS shelf_width
       FROM pallets p
       LEFT JOIN shelves s ON s.company_id = p.company_id AND s.id = p.shelf_id
       WHERE p.company_id = ? AND (p.id = ? OR p.name = ?)
       ORDER BY CASE WHEN p.name = ? THEN 0 ELSE 1 END, p.id DESC
       LIMIT 1
-    `).get(companyId, lookup, lookup, lookup);
+    `).get(companyId, lookup, exact ? null : lookup, exact ? null : lookup);
     if (palletRow) {
       return withMobileMap(db, companyId, {
         objectType: 'pallet',
@@ -1720,12 +1893,13 @@ export function getMobileItemInfo(db, companyId, code) {
         floorZones: getCompanyFloorZones(db, companyId),
       });
     }
-    const shelfRow = db.prepare(`
+    if (label?.type === 'pallet') return null;
+    const shelfRow = type ? null : db.prepare(`
       SELECT * FROM shelves
       WHERE company_id = ? AND (id = ? OR name = ?)
       ORDER BY CASE WHEN name = ? THEN 0 ELSE 1 END, id DESC
       LIMIT 1
-    `).get(companyId, lookup, lookup, lookup);
+    `).get(companyId, lookup, exact ? null : lookup, exact ? null : lookup);
     if (shelfRow) {
       const contents = [
         ...db.prepare('SELECT id, name FROM pallets WHERE company_id = ? AND shelf_id = ? ORDER BY shelf_level, position').all(companyId, shelfRow.id).map((r) => ({ objectType: 'pallet', id: r.id, name: r.name })),
@@ -1757,7 +1931,7 @@ export function getMobileItemInfo(db, companyId, code) {
       });
     }
     const zones = getCompanyFloorZones(db, companyId);
-    const zone = zones.find((z) => z.id === lookup || z.name === lookup);
+    const zone = zones.find((z) => z.id === lookup || (!exact && z.name === lookup));
     if (zone) {
       const contents = [
         ...db.prepare('SELECT id, name FROM items WHERE company_id = ? AND ground_x BETWEEN ? AND ? AND ground_z BETWEEN ? AND ? ORDER BY name')
@@ -1801,9 +1975,12 @@ export function applyMobileItemAction(db, companyId, code, actionType, actor, pa
   if (!found?.item) return null;
   const item = found.item;
   const objectType = found.objectType || 'item';
+  if (!['item','box'].includes(objectType)) return null;
   const nowActor = String(actor || 'mobile').trim() || 'mobile';
 
   const tx = db.transaction(() => {
+    db.lockWarehouse?.(companyId);
+    db.prepare("INSERT INTO warehouse_meta (company_id,key,value) VALUES (?, 'state_revision', '1') ON CONFLICT(company_id,key) DO UPDATE SET value=CAST(CAST(warehouse_meta.value AS INTEGER)+1 AS TEXT)").run(companyId);
     db.prepare(`
       INSERT INTO item_actions (item_id, action_type, user_name, delta)
       VALUES (?, ?, ?, ?)
@@ -1860,7 +2037,7 @@ export function applyMobileItemAction(db, companyId, code, actionType, actor, pa
   });
 
   tx();
-  return getMobileItemInfo(db, companyId, item.id) || withMobileMap(db, companyId, { item: null, floorZones: getCompanyFloorZones(db, companyId) });
+  return getMobileItemInfo(db, companyId, lookup.startsWith('warehouse-object:') ? lookup : item.id) || withMobileMap(db, companyId, { item: null, floorZones: getCompanyFloorZones(db, companyId) });
 }
 
 export function logPublicAction(db,itemId,actionType,userName,delta=0){

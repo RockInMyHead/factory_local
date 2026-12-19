@@ -1,3 +1,4 @@
+import { localWarehouse } from '@/lib/localWarehouse';
 import ProductAdmin from './pages/ProductAdmin';
 import ProductImport from './pages/ProductImport';
 import Pricing from './pages/Pricing';
@@ -78,6 +79,7 @@ const Tasks = lazyWithRetry(() => import("./pages/Tasks.tsx"));
 const Receiving = lazyWithRetry(() => import("./pages/Receiving.tsx"));
 const Inventory = lazyWithRetry(() => import("./pages/Inventory.tsx"));
 const WarehouseTables = lazyWithRetry(() => import("./pages/WarehouseTables.tsx"));
+const VirtualWarehouse = lazyWithRetry(() => import("./pages/VirtualWarehouse.tsx"));
 const TerminalWifi = lazyWithRetry(() => import("./pages/TerminalWifi.tsx"));
 const WarehouseMonitoring = lazyWithRetry(() => import("./pages/WarehouseMonitoring.tsx"));
 const AiConnections = lazyWithRetry(() => import("./pages/AiConnections.tsx"));
@@ -145,17 +147,17 @@ const App = () => (
       <Sonner />
       <BrowserRouter>
         <RouteSeo />
-        <YandexMetrika />
-        <HomeVisitTracker />
+        {!localWarehouse && <><YandexMetrika /><HomeVisitTracker /></>}
         <MaintenanceGate>
         <RouteErrorBoundary>
           <Suspense fallback={<RouteFallback />}>
             <Routes>
-            <Route path="/" element={<Home />} />
-            <Route path="/admin/product" element={<AdminRoute><ProductAdmin /></AdminRoute>} />
+            <Route path="/" element={localWarehouse ? <Navigate replace to="/app" /> : <Home />} />
+            <Route path="/admin/product" element={localWarehouse ? <Navigate replace to="/admin/overview" /> : <AdminRoute><ProductAdmin /></AdminRoute>} />
             <Route path="/app/import" element={<ProtectedRoute><ProductImport /></ProtectedRoute>} />
-            <Route path="/pricing" element={<Pricing publicPage />} />
-            <Route path="/app/pricing" element={<ProtectedRoute><Pricing /></ProtectedRoute>} />
+            <Route path="/pricing" element={localWarehouse ? <Navigate replace to="/app" /> : <Pricing publicPage />} />
+            <Route path="/app/pricing" element={localWarehouse ? <Navigate replace to="/app" /> : <ProtectedRoute><Pricing /></ProtectedRoute>} />
+            {!localWarehouse && <>
             <Route path="/solutions/employee-tracking" element={<TrackerSolution />} />
             <Route path="/solutions/addressed-storage" element={<WarehouseSolution />} />
             <Route path="/solutions/warehouse-product-search" element={<WarehouseSolution />} />
@@ -167,6 +169,7 @@ const App = () => (
             <Route path="/guides/warehouse-map-or-wms" element={<WarehouseArticles />} />
             <Route path="/guides/pallet-accounting" element={<WarehouseArticles />} />
             <Route path="/guides/warehouse-movement-log" element={<WarehouseArticles />} />
+            </>}
             <Route path="/maintenance" element={<Maintenance onRetry={async () => { window.location.assign('/'); }} />} />
             <Route path="/login" element={<Login />} />
             <Route path="/app/onec/connect" element={<ProtectedRoute preserveDestination><OnecConnect /></ProtectedRoute>} />
@@ -177,7 +180,7 @@ const App = () => (
             <Route path="/legal/personal-data" element={<PersonalDataConsent />} />
             <Route path="/legal/terms" element={<UserAgreement />} />
             <Route path="/legal/privacy" element={<PrivacyPolicy />} />
-            <Route path="/demo" element={<Demo />} />
+            <Route path="/demo" element={localWarehouse ? <Navigate replace to="/app" /> : <Demo />} />
             <Route path="/warehouse-showcase" element={<WarehouseShowcase />} />
             <Route path="/demo/tables" element={<WarehouseTables demoMode />} />
             <Route path="/demo/constructor" element={<PrintConstructor demoMode />} />
@@ -279,7 +282,10 @@ const App = () => (
                 </ProtectedRoute>
               }
             />
-            {import.meta.env.VITE_SCLAD_TSD === 'true' && <Route path="/tsd" element={
+            {import.meta.env.VITE_SCLAD_TSD === 'true' && <Route path="/virtual-warehouse" element={
+              <ProtectedRoute permission="view_warehouse"><VirtualWarehouse /></ProtectedRoute>
+            } />}
+            {import.meta.env.VITE_SCLAD_TSD === 'true' && <Route path="/tsd"  element={
               <ProtectedRoute permission="view_warehouse"><TerminalWifi /></ProtectedRoute>
             }/>}
             <Route
@@ -336,7 +342,7 @@ const App = () => (
             </Routes>
           </Suspense>
         </RouteErrorBoundary>
-        <CookieConsent />
+        {!localWarehouse && <CookieConsent />}
         </MaintenanceGate>
       </BrowserRouter>
     </TooltipProvider>

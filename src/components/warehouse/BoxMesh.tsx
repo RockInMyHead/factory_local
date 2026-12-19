@@ -7,11 +7,10 @@ import {
   type Box,
   type Shelf,
   type Pallet,
-  getItemGridPos,
-  getShelfPalletSlotWidth,
-  getShelfPalletSlotDepth,
-  getShelfPalletSlotX,
-  getShelfPalletSlotZ,
+  getShelfLevelPalletSlotWidth,
+  getShelfLevelPalletSlotDepth,
+  getShelfLevelPalletSlotX,
+  getShelfLevelPalletSlotZ,
   getPalletRenderSize,
   getShelfLevelY,
   PALLET_DEPTH_M,
@@ -44,45 +43,26 @@ export const BoxMesh = ({ box, shelf, pallets }: BoxMeshProps) => {
     (highlightedObjectType === 'box' && highlightedItemId === box.id);
   const mutedByPalletFocus = highlightedObjectType === 'pallet' && Boolean(highlightedItemId);
 
-  // Calculate position same way as pallets
-  const levelPallets = pallets
-    .filter((p) => p.shelfLevel === box.shelfLevel)
-    .sort((a, b) => a.position - b.position);
-  const slotW = getShelfPalletSlotWidth(shelf);
-  const slotDepth = Math.min(PALLET_DEPTH_M, getShelfPalletSlotDepth(shelf) * 0.94);
-  
-  // Actually, boxes might be on pallets or directly on beams.
-  // For simplicity, let's assume boxes take up a 'slot' if not on a pallet.
-  // But if parentPalletId exists, we position it relative to that pallet.
-  
   const parentPallet = box.parentPalletId ? pallets.find(p => p.id === box.parentPalletId) : null;
-  
-  let px = 0;
-  let py = getShelfLevelY(shelf, box.shelfLevel) + 0.05; // 0.05 is beam thickness approx
-  let pz = 0;
-
-  if (parentPallet) {
-    const idx = levelPallets.findIndex((p) => p.id === parentPallet.id);
-    px = getShelfPalletSlotX(shelf, parentPallet.position ?? idx);
-    pz = getShelfPalletSlotZ(shelf, parentPallet.position ?? idx);
-    py += getPalletRenderSize(parentPallet, shelf, slotW).sizeH; // Box is on top of pallet
-    // Position within pallet? Let's just center it for now or use box.position
-  } else {
-    // Treat as its own unit in a slot?
-    // Let's just place it at its index
-    px = getShelfPalletSlotX(shelf, box.position);
-    pz = getShelfPalletSlotZ(shelf, box.position);
-  }
+  const level = parentPallet?.shelfLevel ?? box.shelfLevel;
+  const slot = parentPallet?.position ?? box.position;
+  const slotW = getShelfLevelPalletSlotWidth(shelf, level);
+  const slotDepth = Math.min(PALLET_DEPTH_M, getShelfLevelPalletSlotDepth(shelf, level) * 0.94);
+  const px = getShelfLevelPalletSlotX(shelf, level, slot);
+  const py = getShelfLevelY(shelf, level) + 0.05
+    + (parentPallet ? getPalletRenderSize(parentPallet, shelf, slotW).sizeH : 0);
+  const pz = getShelfLevelPalletSlotZ(shelf, level, slot);
 
   const handleClick = (e: ThreeEvent<MouseEvent>) => {
     e.stopPropagation();
     if (selectedTool === 'delete' && canEditWarehouse) {
       removeBox(box.id);
     } else if (selectedTool === 'item' && canEditWarehouse) {
-      // In this app, clicking a unit in 'item' mode opens add dialog
       openAddItemDialog(box.id);
-    } else if (selectedTool === 'select' || selectedTool === 'move' || selectedTool === 'rotate') {
-      handleShelfContentClick(box.id, e.nativeEvent, () => selectItem(isSelected ? null : box.id, 'box'));
+    } else if (selectedTool === 'select') {
+      selectItem(box.id, 'box', true);
+    } else if (selectedTool === 'move' || selectedTool === 'rotate') {
+      handleShelfContentClick(box.id, e.nativeEvent, () => selectItem(box.id, 'box', true));
     }
   };
 

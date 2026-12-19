@@ -1,3 +1,6 @@
+import { localWarehouse } from '@/lib/localWarehouse';
+import { WarehouseAreaQrCard } from '@/components/warehouse/WarehouseAreaQrCard';
+import { parseLocationQr, resolveWarehouseLocation, type LocationTarget } from '@/lib/warehouseLocationQr';
 import { BrandIcon } from '@/components/product/BrandIcon';
 import WarehouseChatPanel from './WarehouseChatPanel';
 import { WarehouseHeader } from '@/components/warehouse/WarehouseHeader';
@@ -446,13 +449,34 @@ const Index = ({ demoMode = false }: { demoMode?: boolean }) => {
     return () => window.removeEventListener('product-onec-catalog', openCatalog);
   }, []);
 
-  const isDesktop = typeof window !== 'undefined' && (
-    window.location.hostname === '127.0.0.1'
-    || window.location.hostname === 'localhost'
-    || navigator.userAgent.includes('Electron')
-  );
+  const isDesktop = localWarehouse || ['localhost','127.0.0.1'].includes(window.location.hostname);
 
-  useWarehouseSync(token);
+  const [areaTarget, setAreaTarget] = useState<LocationTarget | null>(null);
+  const warehouseLoad = useWarehouseSync(token);
+  const locationCode = headerParams.get('locationQr');
+  useEffect(() => {
+    if (!locationCode || !user || demoMode || warehouseLoad === 'loading') return;
+    const code = parseLocationQr(locationCode);
+    const state = useWarehouseStore.getState();
+    if (!code) toast.error('Ссылка QR-кода повреждена');
+    else if (code.companyId !== user.companyId) toast.error('QR-код относится к другому складу');
+    else if (warehouseLoad === 'error') toast.error('Не удалось загрузить склад');
+    else if (!resolveWarehouseLocation(code.target, state)) toast.error('Место не найдено. Возможно, план склада изменился.');
+    else if (code.target.kind === 'zone') {
+      setAreaTarget(null);
+      state.setTool('select');
+      state.selectItem(code.target.id, 'zone', true);
+    } else {
+      state.selectItem(null);
+      setAreaTarget(code.target);
+    }
+    setHeaderParams(params => {
+      params.delete('locationQr');
+      return params;
+    }, { replace: true });
+  }, [demoMode, locationCode, setHeaderParams, user, warehouseLoad]);
+  const area = areaTarget ? resolveWarehouseLocation(areaTarget, useWarehouseStore.getState()) : null;
+
   // GPS/location is intentionally disabled: the product no longer asks the browser
   // for a phone location and the "Где я" entry is hidden from the header.
   // useGeolocation();
@@ -552,7 +576,7 @@ const Index = ({ demoMode = false }: { demoMode?: boolean }) => {
   const topActionClass =
     'warehouse-shell-action-button';
 
-  const paidWarehouseActions = hasPaidPlan && !isAdmin ? (
+  const paidWarehouseActions = !localWarehouse && hasPaidPlan && !isAdmin ? (
     <>
       <DropdownMenuItem className={EW.dropdownItem} onClick={() => navigate('/app/import')}>Импорт товаров</DropdownMenuItem>
       {featureOneC ? (
@@ -587,7 +611,7 @@ const Index = ({ demoMode = false }: { demoMode?: boolean }) => {
           onEmployees={() => { if (!paidFeature('employees')) navigate('/employees'); }}
           extraMenu={<>
             <DropdownMenuItem onSelect={() => setPrinterOpen(true)}><BrandIcon name="printer" />Принтер</DropdownMenuItem>
-            {featureOneC && <DropdownMenuItem onSelect={() => setOneCCatalogOpen(true)}>Номенклатура 1С</DropdownMenuItem>}
+            {!localWarehouse && featureOneC && <DropdownMenuItem onSelect={() => setOneCCatalogOpen(true)}>Номенклатура 1С</DropdownMenuItem>}
             {featureAiAssessment && !isEmployee && <DropdownMenuItem onSelect={() => setAssessmentOpen(true)}><BrandIcon name="analytics" />Оценка склада</DropdownMenuItem>}
           </>}
         />
@@ -931,7 +955,7 @@ const Index = ({ demoMode = false }: { demoMode?: boolean }) => {
                       Принтер
                     </DropdownMenuItem>
                     {paidWarehouseActions}
-                    {!demoMode && !paidWarehouseActions && !featureOneC && (
+                    {!localWarehouse && !demoMode && !paidWarehouseActions && !featureOneC && (
                       <DropdownMenuItem className={EW.dropdownItem} onClick={() => navigate('/app/pricing?request=1c')}>
                         Подключить 1С
                       </DropdownMenuItem>
@@ -965,7 +989,7 @@ const Index = ({ demoMode = false }: { demoMode?: boolean }) => {
                         Кабинет и настройки
                       </DropdownMenuItem>
                     )}
-                    {!demoMode && !authUser?.product?.plan && <DropdownMenuItem className={EW.dropdownItem} onClick={()=>navigate("/app/pricing")}>Тариф</DropdownMenuItem>}
+                    {!localWarehouse && !demoMode && !authUser?.product?.plan && <DropdownMenuItem className={EW.dropdownItem} onClick={()=>navigate("/app/pricing")}>Тариф</DropdownMenuItem>}
                     {!isEmployee && (
                       <DropdownMenuItem onClick={() => navigate(demoMode ? '/demo/tables' : '/warehouse-tables')} className={EW.dropdownItem}>
                         <Table2 className="mr-2 h-4 w-4" />
@@ -1018,7 +1042,7 @@ const Index = ({ demoMode = false }: { demoMode?: boolean }) => {
       {warehouseViewMode === '3d' && (
         <>
           {!isEmployee && <Toolbar />}
-          {!isEmployee && <InfoPanel />}
+          <InfoPanel inline={!isEmployee} readOnly={isEmployee} />
           {!isEmployee && <HelpOverlay showOnboarding={!hasPaidPlan} />}
           {isEmployee && <EmployeeTaskRail token={token} />}
         </>
@@ -1088,6 +1112,7 @@ const Index = ({ demoMode = false }: { demoMode?: boolean }) => {
         </Dialog>
         <AddItemQrDialog />
         <QRActionModal />
+        {area && <WarehouseAreaQrCard card={area.card} onClose={() => setAreaTarget(null)} />}
         {featureAiAssessment && !isEmployee && <WarehouseAssessmentModal open={assessmentOpen} onOpenChange={setAssessmentOpen} />}
         {featureScanner && <ScanQrModal open={scanOpen} onOpenChange={setScanOpen} />}
         <PrinterConnectModal open={printerOpen} onOpenChange={setPrinterOpen} />

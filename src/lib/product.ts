@@ -1,3 +1,4 @@
+import { localWarehouse } from '@/lib/localWarehouse';
 import { create } from "zustand";
 import plans from "../../shared/plans.json";
 import { companyHasFeature, useAuthStore } from "@/store/authStore";
@@ -71,10 +72,11 @@ export function showUpsell(feature: string) {
     window.dispatchEvent(new CustomEvent("product-onec-catalog"));
     return;
   }
+  if (localWarehouse) return;
   window.dispatchEvent(new CustomEvent("product-upsell", { detail: feature }));
 }
 export function paidFeature(feature: string) {
-  if (useProductStore.getState().status?.blockedFeatures.includes(feature)) {
+  if (!localWarehouse && useProductStore.getState().status?.blockedFeatures.includes(feature)) {
     showUpsell(feature);
     return true;
   }

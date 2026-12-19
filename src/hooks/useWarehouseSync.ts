@@ -1,5 +1,6 @@
+import { confirmLabels } from '@/store/warehouseLabels';
 import { useWarehouseSaveStatus } from '@/store/warehouseSaveStatus';
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   useWarehouseStore,
   buildWarehouseSnapshotFromState,
@@ -18,6 +19,7 @@ type SaveQueueEntry = {
 const warehouseSaveQueues = new Map<string, SaveQueueEntry>();
 const warehouseProductionVersions=new Map<string,number>();
 let warehouseSaveSequence = 0;
+const revisions = new Map<string, number>();
 
 function hasWarehouseObjects(snapshot: WarehouseSnapshot) {
   return (
@@ -102,11 +104,22 @@ export async function putWarehouseState(token: string) {
   const previous = warehouseSaveQueues.get(key)?.promise ?? Promise.resolve(new Response(null, { status: 204 }));
   const promise = previous
     .catch(() => new Response(null, { status: 204 }))
-    .then(() => sendWarehouseState(token, body));
+    .then(async () => {
+      const response = await sendWarehouseState(token, { ...body, revision: revisions.get(key) });
+      const result = await response.clone().json().catch(() => null);
+      if (useAuthStore.getState().token === token) {
+        if (result?.labels) confirmLabels(result.labels);
+        if (Number.isInteger(result?.revision)) revisions.set(key, result.revision);
+      }
+      return response;
+    });
 
   warehouseSaveQueues.set(key, { promise, sequence });
   try {
     const response = await promise;
+    if (auth.user?.companyId && useAuthStore.getState().user?.companyId === auth.user.companyId) {
+      useWarehouseSaveStatus.setState({savedLayout: {companyId: auth.user.companyId, shelves: body.shelves ?? []}});
+    }
     if (warehouseSaveQueues.get(key)?.sequence === sequence && buildCurrentWarehousePersistenceSignature() === savedSignature) useWarehouseSaveStatus.setState({state:"saved",dirty:false,savedAt:Date.now()});
     window.dispatchEvent(new Event("warehouse-saved"));
     return response;
@@ -131,6 +144,7 @@ export function useWarehouseSync(token: string | null) {
   currentToken.current = token;
   // Refreshing credentials does not change the warehouse being edited.
   const scopeKey = token && user?.companyId ? `${user.companyId}:${user.id}` : null;
+  const [load, setLoad] = useState<{ key: string | null; status: 'ready' | 'error' }>();
   const hydrated = useRef(false);
   const userEditedWhileLoading = useRef(false);
   const isApplyingSnapshot = useRef(false);
@@ -139,7 +153,9 @@ export function useWarehouseSync(token: string | null) {
     hydrated.current = false;
     userEditedWhileLoading.current = false;
     isApplyingSnapshot.current = false;
+    confirmLabels({ shelves: [], pallets: [] });
     if (!token || !user?.companyId) return;
+    if (scopeKey) revisions.delete(scopeKey);
     if(scopeKey)warehouseProductionVersions.delete(scopeKey);
 
     let cancelled = false;
@@ -152,6 +168,10 @@ export function useWarehouseSync(token: string | null) {
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = (await res.json()) as WarehouseSnapshot;
         if (cancelled) return;
+        confirmLabels(data);
+        if (scopeKey && data.revision != null) revisions.set(scopeKey, data.revision);
+        useWarehouseSaveStatus.setState({savedLayout: {companyId: user.companyId, shelves: data.shelves ?? []}});
+        setLoad({ key: scopeKey, status: 'ready' });
         const stockSignature=(items:WarehouseSnapshot['items'])=>JSON.stringify(items.map(i=>[i.id,i.quantity??1]).sort((a,b)=>String(a[0]).localeCompare(String(b[0]))));
         const edited=userEditedWhileLoading.current||buildCurrentWarehousePersistenceSignature()!==loadingSignature;
         if(scopeKey&&(!edited||stockSignature(buildCurrentWarehouseSnapshot().items)===stockSignature(data.items??[])))warehouseProductionVersions.set(scopeKey,data.productionStockVersion??0);
@@ -187,6 +207,7 @@ export function useWarehouseSync(token: string | null) {
           isApplyingSnapshot.current = false;
         }
       } catch (e) {
+        if (!cancelled) setLoad({ key: scopeKey, status: 'error' });
         console.error('Склад: не удалось загрузить', e);
       } finally {
         if (!cancelled) hydrated.current = true;
@@ -256,4 +277,5 @@ export function useWarehouseSync(token: string | null) {
       if (timer) clearTimeout(timer);
     };
   }, [scopeKey]);
+  return load?.key === scopeKey ? load.status : 'loading';
 }

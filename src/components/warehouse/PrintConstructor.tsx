@@ -47,6 +47,7 @@ const SAMPLE_VALUES: Record<PrintTemplateFieldKey, string> = {
   location: 'Стеллаж 1, ярус 2, слот 3',
   dimensions: '300x400x250 мм',
   quantity: '12 шт.',
+  batchNumber: 'П-001',
   weight: '18 кг',
   contentsCount: '4 объекта',
   printedAt: '26.06.2026, 14:30',

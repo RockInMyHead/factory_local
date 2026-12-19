@@ -1,3 +1,4 @@
+import { localWarehouse } from '@/lib/localWarehouse';
 import { useEffect } from 'react';
 import { Navigate, useLocation } from 'react-router-dom';
 import { canUser, useAuthStore } from '@/store/authStore';
@@ -37,7 +38,7 @@ export const DirectorRoute = ({ children }: { children: React.ReactNode }) => {
     return <Navigate to="/login" state={{ from: location }} replace />;
   }
 
-  if (user.product?.blockedFeatures.includes('employees') && location.pathname.startsWith('/employees')) return <Navigate to="/app/pricing?request=plan" replace />;
+  if (!localWarehouse && user.product?.blockedFeatures.includes('employees') && location.pathname.startsWith('/employees')) return <Navigate to="/app/pricing?request=plan" replace />;
 
   if (user.role !== 'director' && !canUser(user, 'manage_employees')) {
     return <Navigate to="/app" replace />;

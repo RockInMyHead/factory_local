@@ -1,7 +1,13 @@
+import { parseShelfLevelQrId, parseShelfSlotQrId } from './shelfAddress';
+import { resolveLabel, useConfirmedLabels } from '@/store/warehouseLabels';
+import { tierActive } from '@/store/shelfLevels';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Html5Qrcode } from 'html5-qrcode';
+import { useNavigate } from 'react-router-dom';
+import { readLocationQrUrl } from '@/lib/warehouseLocationQr';
 import {
   useWarehouseStore,
+  isShelfSlotInBounds,
   parseItemQrPayload,
   type WarehouseItem,
   type Shelf,
@@ -163,31 +169,13 @@ function sameScanId(value: string | undefined, scanId: string) {
   return normalizeScanName(value || '') === normalizeScanName(scanId);
 }
 
-function parseShelfLevelQrId(scanId: string) {
-  const match = String(scanId || '').match(/^shelf-level:(.+):(\d+)$/);
-  if (!match) return null;
-  return {
-    shelfId: match[1],
-    level: Math.max(0, Math.floor(Number(match[2]) || 0)),
-  };
-}
-
-function parseShelfSlotQrId(scanId: string) {
-  const match = String(scanId || '').match(/^shelf-slot:(.+):(\d+):(\d+)$/);
-  if (!match) return null;
-  return {
-    shelfId: match[1],
-    level: Math.max(0, Math.floor(Number(match[2]) || 0)),
-    slot: Math.max(0, Math.floor(Number(match[3]) || 0)),
-  };
-}
-
 interface ScanQrModalProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }
 
 export const ScanQrModal = ({ open, onOpenChange }: ScanQrModalProps) => {
+  const navigate = useNavigate();
   const token = useAuthStore((s) => s.token);
   const items = useWarehouseStore((s) => s.items);
   const boxes = useWarehouseStore((s) => s.boxes);
@@ -304,7 +292,7 @@ export const ScanQrModal = ({ open, onOpenChange }: ScanQrModalProps) => {
       const shelfLevelTarget = parseShelfLevelQrId(scanId);
       if (shelfLevelTarget) {
         const shelf = shelves.find((s) => s.id === shelfLevelTarget.shelfId);
-        if (shelf) {
+        if (shelf && tierActive(shelf, shelfLevelTarget.level)) {
           return {
             type: 'shelfLevel',
             id: shelf.id,
@@ -317,7 +305,7 @@ export const ScanQrModal = ({ open, onOpenChange }: ScanQrModalProps) => {
       const shelfSlotTarget = parseShelfSlotQrId(scanId);
       if (shelfSlotTarget) {
         const shelf = shelves.find((s) => s.id === shelfSlotTarget.shelfId);
-        if (shelf) {
+        if (shelf && isShelfSlotInBounds(shelf, shelfSlotTarget.level, shelfSlotTarget.slot)) {
           return {
             type: 'shelfSlot',
             id: shelf.id,
@@ -399,6 +387,27 @@ export const ScanQrModal = ({ open, onOpenChange }: ScanQrModalProps) => {
 
   const applyDecoded = useCallback(
     async (text: string) => {
+      const locationQr = readLocationQrUrl(text);
+      if (locationQr) {
+        onOpenChange(false);
+        navigate('/app?' + new URLSearchParams({ locationQr }));
+        return;
+      }
+      let boxCode = text.trim();
+      try {
+        const url = new URL(boxCode, window.location.origin);
+        if (url.pathname.startsWith('/public/item/')) {
+          boxCode = decodeURIComponent(url.pathname.slice('/public/item/'.length));
+        }
+      } catch {
+        // Let the existing scanner handle malformed or legacy codes.
+      }
+      if (/^warehouse-object:[1-9]\d*:(box|item):.+$/.test(boxCode)) {
+        onOpenChange(false);
+        navigate('/public/item/' + encodeURIComponent(boxCode));
+        return;
+      }
+
       const parsed = parseItemQrPayload(text);
       if (parsed === null) {
         const raw = text.trim();
@@ -417,7 +426,24 @@ export const ScanQrModal = ({ open, onOpenChange }: ScanQrModalProps) => {
         return;
       }
 
-      const foundTarget = findScanTarget(parsed.id);
+      const companyId = useAuthStore.getState().user?.companyId;
+      if (parsed.id.startsWith('warehouse-object:')) {
+        const match = /^warehouse-object:([1-9]\d*):(item|box|zone):(.+)$/.exec(parsed.id);
+        const rows = match?.[2] === 'item' ? items : match?.[2] === 'box' ? boxes : floorZones;
+        if (!match || Number(match[1]) !== companyId || !rows.some(row => row.id === match[3])) {
+          toast.error('Объект не найден на этом складе');
+          releaseScanner();
+          return;
+        }
+        parsed.id = match[3];
+      }
+      const resolved = resolveLabel(useConfirmedLabels.getState(), companyId, parsed.id);
+      const foundTarget = resolved ? findScanTarget(resolved) : null;
+      if (!foundTarget && /^(warehouse-(location|label)|shelf-(level|slot)):/.test(parsed.id)) {
+        toast.error('Этот адрес недоступен или относится к другому складу');
+        releaseScanner();
+        return;
+      }
       if (foundTarget) {
         const currentTarget = activeTargetRef.current;
         const queuedScans = queuedItemScansRef.current;
@@ -602,7 +628,7 @@ export const ScanQrModal = ({ open, onOpenChange }: ScanQrModalProps) => {
       toast.info('Данные из QR считаны, но объект не найден в текущем складе', { duration: 4500 });
       releaseScanner();
     },
-    [boxes, findScanTarget, floorZones, items, moveItemsToTarget, moveItemsToZone, movePalletToFloorZone, moveTargetObjectToTarget, persistScanMovement, releaseScanner, selectItem, setNavigationTargetFromItem, shelves, updateActiveTarget, updateQueuedItemScans],
+    [boxes, findScanTarget, floorZones, items, moveItemsToTarget, moveItemsToZone, movePalletToFloorZone, moveTargetObjectToTarget, navigate, onOpenChange, persistScanMovement, releaseScanner, selectItem, setNavigationTargetFromItem, shelves, updateActiveTarget, updateQueuedItemScans],
   );
   const applyDecodedFromImage = useCallback(
     async (file: File) => {
@@ -910,7 +936,7 @@ export const ScanQrModal = ({ open, onOpenChange }: ScanQrModalProps) => {
                     }
                   }}
                   className="min-h-[96px] font-mono text-sm"
-                  placeholder='Вставьте JSON из QR или наведите USB-сканер сюда...'
+                  placeholder="Вставьте ссылку или данные QR-кода"
                 />
                 <div className="flex flex-wrap gap-2 sm:hidden">
                   <input

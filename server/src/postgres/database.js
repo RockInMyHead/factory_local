@@ -38,6 +38,10 @@ export class PostgresDatabase {
 
   pragma(sql) { return this.prepare('PRAGMA ' + sql).all(); }
 
+  lockWarehouse(companyId) {
+    this.prepare('SELECT pg_advisory_xact_lock(?)').get(companyId);
+  }
+
   transaction(callback) {
     const run = (...args) => {
       const level = this.depth;

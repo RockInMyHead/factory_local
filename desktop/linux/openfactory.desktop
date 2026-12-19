@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Open Factory Warehouse
+Name[ru]=Умный склад
+Exec=/opt/openfactory/openfactory
+Icon=openfactory
+Terminal=false
+Categories=Office;

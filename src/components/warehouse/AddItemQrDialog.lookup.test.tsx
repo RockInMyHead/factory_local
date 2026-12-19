@@ -34,3 +34,21 @@ it('stops waiting even when the response body hangs and ignores abort', async ()
     vi.useRealTimers();
   }
 });
+
+it('displays a single 1C code match, ignores stale quantities and blocks ambiguous codes', async () => {
+  useAuthStore.setState({token:'test-token',user:{id:1,role:'director',oneC:{enabled:true}} as never});
+  useWarehouseStore.setState({addItemTargetPalletId:'b',boxes:[{id:'b',name:'Коробка 3',sizeW:.5,sizeD:.5,sizeH:.4}] as never,pallets:[],items:[],shelves:[]});
+  vi.stubGlobal('fetch',vi.fn(async()=>({ok:true,json:async()=>({enabled:true,products:{
+    a:{id:'a',name:'Стальная шайба',code:'7',quantity:12,stale:true},
+    b:{id:'b',name:'Гайка',code:'88'},c:{id:'c',name:'Болт',code:'88'}
+  }})})));
+  render(<MemoryRouter><AddItemQrDialog /></MemoryRouter>);
+  const field=screen.getByLabelText('ID из 1С');
+  fireEvent.change(field,{target:{value:'7'}});
+  expect(await screen.findByText(/Стальная шайба.*устарела/)).toBeVisible();
+  expect(screen.queryByText(/Доступно в 1С/)).toBeNull();
+  fireEvent.change(field,{target:{value:'88'}});
+  expect(await screen.findByText(/нескольким товарам/)).toBeVisible();
+  fireEvent.click(screen.getByRole('button',{name:'Добавить товар'}));
+  expect(useWarehouseStore.getState().items).toHaveLength(0);
+});

@@ -27,7 +27,7 @@ public class Terminal extends Activity {
     final ExecutorService worker=Executors.newSingleThreadExecutor();
     String token="", company="";
     boolean busy,editable,home,sending,offline,historyOpen,leaving;
-    String api="", displayed="";
+    String api="", pin="", displayed="";
     Journal journal;
     TextView connection;
     final Handler handler=new Handler();
@@ -97,6 +97,7 @@ public class Terminal extends Activity {
         setContentView(root);
         getSystemService(ConnectivityManager.class).registerDefaultNetworkCallback(networks);
         api=getPreferences(0).getString("server","");
+        pin=getPreferences(0).getString("pin","");
         if(api.isEmpty())setup();else login();
     }
     void shell(){
@@ -131,9 +132,17 @@ public class Terminal extends Activity {
         label(form,"Адрес сервера",17,INK);
         EditText address=field(form,"Сканируйте QR или введите IP",false);
         address.setText(api.replace("https://","").replace("/",""));
+        EditText key=field(form,"Код с экрана склада для ручного ввода",false);
+        key.setText(pin);
         address.requestFocus();address.selectAll();
         Runnable connect=()->{
             String host=address.getText().toString().trim().replaceFirst("^https://","").replaceFirst("/$","");
+            String[] parts=host.split("#",-1);
+            String entered=(parts.length==2?parts[1]:key.getText().toString()).replace(" ","").toLowerCase(Locale.ROOT);
+            if(parts.length>2 || (!entered.isEmpty()&&!entered.matches("[a-f0-9]{32}"))){
+                notice("Проверьте код или отсканируйте QR со склада",RED);return;
+            }
+            host=parts[0];
             if(!host.contains(":"))host+=":3443";
             String ip=host.substring(0,host.indexOf(':'));
             if(!host.equals(ip+":3443") || !android.util.Patterns.IP_ADDRESS.matcher(ip).matches() ||
@@ -141,14 +150,14 @@ public class Terminal extends Activity {
                 notice("Введите адрес со страницы ТСД",RED);return;
             }
             String target="https://"+host+"/";
-            api=target;
+            api=target;pin=entered;
             request("ping",new JSONObject(),r->{
                 if(r.optInt("terminal")!=2){notice("Обновите сервер склада",RED);return;}
-                getPreferences(0).edit().putString("server",target).apply();
+                getPreferences(0).edit().putString("server",target).putString("pin",entered).apply();
                 login();notice("Склад подключён",GREEN);
             });
         };
-        button(form,"Подключиться",BLUE,connect);submit(address,connect);
+        button(form,"Подключиться",BLUE,connect);submit(address,connect);submit(key,connect);
         label(body,"Терминал и компьютер должны быть в одной сети склада.",14,MUTED);
     }
     void login(){
@@ -166,7 +175,7 @@ public class Terminal extends Activity {
             request("login",json("login",user.getText().toString().trim(),"password",pass.getText().toString()),r->{
                 token=r.optString("token");company=r.optString("company","Склад");editable=r.optBoolean("editable");
                 pass.setText("");
-                journal=new Journal(this,r.optString("owner"));record("login","");main();
+                journal=new Journal(this,r.optString("owner"),pin);record("login","");main();
             });
         };
         button(form,"Войти",BLUE,enter);submit(pass,enter);
@@ -187,6 +196,7 @@ public class Terminal extends Activity {
         statusLine();focusScan();
         LinearLayout menu=panel(body,false);
         label(menu,"Склад",19,INK);
+        button(menu,"Виртуальные этикетки",SOFT,()->labels(scan.getText().toString().trim()));
         button(menu,"Все объекты",SOFT,()->search(""));
         label(menu,"Сканер должен передавать код и Enter. Для ручного ввода коснитесь поля.",14,MUTED);
     }
@@ -201,9 +211,21 @@ public class Terminal extends Activity {
     }
     String type(String t){
         switch(t){
-            case "box":return "Коробка"; case "shelf":return "Стеллаж";case "pallet":return "Палета";
+            case "virtual":return "QR";case "box":return "Коробка"; case "shelf":return "Стеллаж";case "pallet":return "Палета";
             case "zone":return "Зона";case "item":return "Товар";default:return "Объект";
         }
+    }
+    void labels(String q){
+        if(!record("search",q))return;
+        read("labels",json("query",q),"labels:"+q,r->{
+            shell();button(body,"‹  К сканеру",SOFT,this::main);statusLine();
+            label(body,"Виртуальные этикетки",21,INK);
+            EditText query=field(body,"ID или название",false);query.setText(q);
+            Runnable find=()->labels(query.getText().toString().trim());
+            submit(query,find);button(body,"Найти",BLUE,find);
+            label(body,r.optInt("count")==60?"Первые 60 · уточните запрос":"Найдено · "+r.optInt("count"),14,MUTED);
+            list(body,r.optJSONArray("results"));
+        });
     }
     void search(String q){
         if(!record(q.isEmpty()?"catalog":"search",q))return;
@@ -222,6 +244,7 @@ public class Terminal extends Activity {
             JSONObject obj=rows.optJSONObject(i);String id=obj.optString("id");
             String caption=type(obj.optString("type",obj.optString("objectType")))+"  ·  "+obj.optString("name",id);
             if(!obj.isNull("quantity"))caption+="  × "+obj.optString("quantity");
+            if(!obj.optString("details").isEmpty())caption+="\n"+obj.optString("details");
             button(parent,caption,SOFT,()->card(id));
         }
     }
@@ -240,9 +263,29 @@ public class Terminal extends Activity {
         String kind=data.optString("type"),id=item.optString("id"),name=item.optString("name",id);
         displayed=id;
         LinearLayout tile=panel(body,false);
+        if("virtual".equals(kind)){
+            boolean applied=!item.isNull("applied_by");
+            label(tile,"Виртуальный склад  ·  "+("unknown".equals(item.optString("kind"))?"QR":"box".equals(item.optString("kind"))?"Коробка":"Товар"),14,BLUE);
+            label(tile,item.optString("label_id"),19,INK);
+            label(tile,name,22,INK);
+            if(!item.optString("details").isEmpty())label(tile,item.optString("details"),17,INK);
+            if(applied)label(tile,"Уже наклеено · "+item.optString("applied_by"),16,GREEN);
+            else if(journal.awaitingLabel(id))label(tile,"Подтверждение в очереди",16,MUTED);
+            else if(editable){
+                label(tile,"Наклейте QR и подтвердите. Остатки не изменятся.",15,MUTED);
+                button(tile,"Подтвердить наклейку",GREEN,()->{
+                    if(!id.equals(displayed)||!record("apply_label",id))return;
+                    main();notice("В очереди · "+item.optString("label_id"),MUTED);
+                });
+            }else label(tile,"Нет прав на маркировку",15,RED);
+            printButton(tile,kind,id,item.optString("label_id")+" · "+name);
+            button(body,"Следующий код",BLUE,this::main);
+            return;
+        }
         label(tile,type(kind)+"  ·  "+id,13,BLUE);
         label(tile,name,22,INK);
         label(tile,item.optString("location",""),16,MUTED);
+        if("item".equals(kind)||"box".equals(kind))printButton(tile,kind,id,id+" · "+name);
         if("item".equals(kind)){
             int n=item.optInt("quantity");
             JSONObject last=journal.lastChange(id);
@@ -259,6 +302,74 @@ public class Terminal extends Activity {
             list(tile,items);
         }
         button(body,"Следующий код",BLUE,this::main);
+    }
+    void printButton(LinearLayout tile,String kind,String id,String caption){
+        if(!editable)return;
+        button(tile,"Печать QR",BLUE,()->selectPrinter(kind,id,caption,true));
+        button(tile,"Принтер и копии",SOFT,()->selectPrinter(kind,id,caption,false));
+    }
+    String printerTitle(String name){
+        JSONObject list=journal.cached("printers");
+        JSONObject titles=list==null?null:list.optJSONObject("titles");
+        return titles==null?name:titles.optString(name,name);
+    }
+    void queuePrint(String kind,String id,String printer,int copies){
+        if(journal==null||!id.equals(displayed))return;
+        try{
+            journal.remember("preferred-printer",json("name",printer));
+            journal.print(kind,id,printer,copies);
+        }catch(android.database.SQLException e){notice("Не удалось сохранить задание",RED);return;}
+        main();notice("В очереди ТСД · "+printerTitle(printer),MUTED);schedule(0);
+    }
+    void selectPrinter(String kind,String id,String caption,boolean quick){
+        read("printers",json(),"printers",r->{
+            if(!id.equals(displayed))return;
+            JSONArray printers=r.optJSONArray("printers");
+            if(printers==null||printers.length()==0){
+                notice(r.optString("error","Проверьте Wi-Fi или USB принтера и повторите поиск."),RED);return;
+            }
+            JSONObject last=journal.cached("preferred-printer");
+            if(quick){
+                if(last==null && printers.length()==1 && !printers.optString(0).startsWith("NET_")){
+                    queuePrint(kind,id,printers.optString(0),1);return;
+                }
+                for(int i=0;last!=null&&i<printers.length();i++){
+                    if(last.optString("name").equals(printers.optString(i))){
+                        queuePrint(kind,id,printers.optString(i),1);return;
+                    }
+                }
+            }
+            shell();displayed=id;
+            button(body,"‹  К карточке",SOFT,()->card(id));statusLine();
+            label(body,"Печать QR",23,INK);
+            label(body,caption,17,INK);
+            label(body,"Этикетка 60 × 30 мм · копии одного кода",14,MUTED);
+            if(offline)notice("Нет связи. Печать начнётся после подключения.",MUTED);
+            String[] names=new String[printers.length()];
+            String[] captions=new String[names.length];
+            JSONObject titles=r.optJSONObject("titles");
+            int selected=0;
+            for(int i=0;i<names.length;i++){
+                names[i]=printers.optString(i);
+                captions[i]=titles==null?names[i]:titles.optString(names[i],names[i]);
+                if(last!=null&&names[i].equals(last.optString("name")))selected=i;
+            }
+            label(body,"Принтер склада",14,MUTED);
+            Spinner chooser=add(body,new Spinner(this),5);
+            ArrayAdapter<String> adapter=new ArrayAdapter<>(this,android.R.layout.simple_spinner_item,captions);
+            adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+            chooser.setAdapter(adapter);chooser.setSelection(selected);chooser.setMinimumHeight(dp(48));
+            label(body,"Копии · от 1 до 20",14,MUTED);
+            EditText count=field(body,"1",false);count.setInputType(InputType.TYPE_CLASS_NUMBER);count.setText("1");
+            button(body,"Отправить на печать",BLUE,()->{
+                int n;
+                try{n=Integer.parseInt(count.getText().toString());}catch(NumberFormatException e){n=0;}
+                if(n<1||n>20){notice("Укажите от 1 до 20 копий",RED);return;}
+                final int copies=n;String printer=names[chooser.getSelectedItemPosition()];
+                if(copies==1)queuePrint(kind,id,printer,copies);
+                else confirm("Печать · "+copies+" шт.",printerTitle(printer)+"\n"+caption,"Печатать",()->queuePrint(kind,id,printer,copies));
+            });
+        });
     }
     void confirm(String title,String msg,String yes,Runnable go){
         AlertDialog dialog=new AlertDialog.Builder(this).setTitle(title).setMessage(msg)
@@ -307,7 +418,7 @@ public class Terminal extends Activity {
     }
     String title(String kind){
         switch(kind){
-            case "scan":return "Сканирование";case "search":return "Поиск";
+            case "print_label":return "Печать QR";case "apply_label":return "Наклейка QR";case "scan":return "Сканирование";case "search":return "Поиск";
             case "login":return "Вход";case "logout":return "Выход";
             case "catalog":return "Каталог";case "add_one":return "Приход +1";
             case "remove_one":return "Расход −1";default:return "Карточка";
@@ -327,7 +438,7 @@ public class Terminal extends Activity {
                 label(entry,title(p.optString("kind"))+"  "+p.optString("code"),16,INK);
                 label(entry,format.format(new Date(p.optLong("at")))+"   "+
                     (state.equals("ok")?"Доставлено":state.equals("pending")?"В очереди":"Не проведено"),14,state.equals("ok")?GREEN:MUTED);
-                if(!note.isEmpty())label(entry,note,14,RED);
+                if(!note.isEmpty())label(entry,note,14,state.equals("ok")?GREEN:RED);
                 if(state.equals("conflict")||state.equals("rejected"))
                     button(entry,"Понятно · проверить заново",SOFT,()->{
                         journal.reviewed(id);main();card(p.optString("code"));
@@ -360,6 +471,16 @@ public class Terminal extends Activity {
                     if(historyOpen&&packets.length()>0)history();
                     for(int i=0;i<packets.length();i++){
                         JSONObject p=packets.optJSONObject(i);
+                        if(!busy && home && "print_label".equals(p.optString("kind"))){
+                            JSONObject ack=r.optJSONArray("acks").optJSONObject(i);
+                            if("ok".equals(ack.optString("status")))notice(ack.optString("note","Передано в очередь печати"),GREEN);
+                            else notice(ack.optString("error"),RED);
+                        }
+                        if(!busy && home && "apply_label".equals(p.optString("kind"))){
+                            JSONObject ack=r.optJSONArray("acks").optJSONObject(i);
+                            if("ok".equals(ack.optString("status")))notice("Наклеено · "+ack.optString("labelId"),GREEN);
+                            else notice(ack.optString("error"),RED);
+                        }
                         if(!busy && p.has("expected") && displayed.equals(p.optString("code"))){
                             JSONObject ack=r.optJSONArray("acks").optJSONObject(i);
                             JSONObject card=journal.cached("item:"+displayed);
@@ -415,9 +536,14 @@ public class Terminal extends Activity {
                     JSONObject copy=journal.cached(key);
                     if(copy!=null && copy.has("ref"))copy=journal.cached("item:"+copy.optString("ref"));
                     if(copy!=null){done.accept(copy);return;}
+                    if(key.matches("lookup:OFV-[A-F0-9]{32}")){
+                        String raw=key.substring(7);
+                        done.accept(json("type","virtual","item",json("id",raw,"label_id",raw,"kind","unknown","name","Нет связи. Сверьте этикетку вручную. Сервер проверит код после подключения.")));
+                        return;
+                    }
                     main();notice("Нет связи. Данные ещё не сохранены на ТСД.",RED);return;
                 }
-                notice("Проверьте Wi-Fi и адрес на компьютере",RED);return;
+                notice(data.optBoolean("tls")?"Сертификат не подтверждён. Проверьте дату и отсканируйте QR склада заново.":"Проверьте Wi-Fi и адрес на компьютере",RED);return;
             }
             if(scan!=null)main();
             notice(data.optString("error","Ошибка склада"),RED);focusScan();
@@ -425,13 +551,37 @@ public class Terminal extends Activity {
         if(offline && key!=null)reply.accept(0,new JSONObject());
         else send(path,payload,reply);
     }
+    // Trust only the service key scanned on the warehouse screen. Keep HTTPS hostname checks.
+    static javax.net.ssl.SSLSocketFactory pinned(String expected) throws Exception {
+        javax.net.ssl.X509TrustManager trust=new javax.net.ssl.X509TrustManager(){
+            public java.security.cert.X509Certificate[] getAcceptedIssuers(){return new java.security.cert.X509Certificate[0];}
+            public void checkClientTrusted(java.security.cert.X509Certificate[] chain,String type) throws java.security.cert.CertificateException{
+                throw new java.security.cert.CertificateException();
+            }
+            public void checkServerTrusted(java.security.cert.X509Certificate[] chain,String type) throws java.security.cert.CertificateException{
+                if(chain==null||chain.length==0)throw new java.security.cert.CertificateException();
+                try {
+                    chain[0].checkValidity();
+                    byte[] hash=java.security.MessageDigest.getInstance("SHA-256").digest(chain[0].getPublicKey().getEncoded());
+                    StringBuilder fingerprint=new StringBuilder();
+                    for(int i=0;i<16;i++)fingerprint.append(String.format(Locale.ROOT,"%02x",hash[i]&255));
+                    if(!expected.equals(fingerprint.toString()))throw new java.security.cert.CertificateException("Wrong warehouse");
+                    chain[0].verify(chain[0].getPublicKey());
+                }catch(java.security.GeneralSecurityException e){throw new java.security.cert.CertificateException(e);}
+            }
+        };
+        javax.net.ssl.SSLContext context=javax.net.ssl.SSLContext.getInstance("TLS");
+        context.init(null,new javax.net.ssl.TrustManager[]{trust},null);
+        return context.getSocketFactory();
+    }
     void send(String path,JSONObject payload,Reply reply){
-        String auth=token,url=api+path;
+        String auth=token,url=api+path,expectedPin=pin;
         worker.execute(()->{
             HttpsURLConnection c=null;
             try{
                 c=(HttpsURLConnection)new URL(url).openConnection();
-                c.setConnectTimeout(3000);c.setReadTimeout(11000);c.setInstanceFollowRedirects(false);
+                if(!expectedPin.isEmpty())c.setSSLSocketFactory(pinned(expectedPin));
+                c.setConnectTimeout(3000);c.setReadTimeout("sync".equals(path)?48000:11000);c.setInstanceFollowRedirects(false);
                 c.setRequestMethod("POST");c.setDoOutput(true);c.setRequestProperty("Content-Type","application/json");
                 if(!auth.isEmpty())c.setRequestProperty("Authorization","Bearer "+auth);
                 byte[] bytes=payload.toString().getBytes("UTF-8");c.setFixedLengthStreamingMode(bytes.length);
@@ -444,6 +594,8 @@ public class Terminal extends Activity {
                 }
                 JSONObject data=new JSONObject(buffer.toString());
                 runOnUiThread(()->{if(!isDestroyed())reply.accept(code,data);});
+            } catch(javax.net.ssl.SSLException e){
+                runOnUiThread(()->{if(!isDestroyed())reply.accept(0,json("tls",true));});
             } catch(Exception e){
                 runOnUiThread(()->{if(!isDestroyed())reply.accept(0,new JSONObject());});
             } finally{if(c!=null)c.disconnect();}

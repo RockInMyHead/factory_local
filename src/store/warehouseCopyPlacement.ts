@@ -3,12 +3,13 @@ import { footprintsOverlap, type FloorFootprint } from '@/components/warehouse/w
 import { findRooms, inside, wallPolygon } from '@/components/warehouse/plannerGeometry';
 import { findZoneConflicts, polygonCoveredByZones, polygonPart } from '@/components/warehouse/zoneOverlap';
 import { layoutPalletBoxes } from '@/components/warehouse/palletBoxLayout';
+import { getPalletCargoAreas } from '@/components/warehouse/PalletItemsMesh';
 import { captureObject, pasteObject, type ObjectClipboard } from './warehouseClipboard';
 import {
   MAX_BOXES_PER_PALLET, MAX_ITEMS_PER_LAYER, PALLET_DEPTH_M, PALLET_H, PALLET_SLOT_X, getPalletRenderSize,
-  getShelfLevelLoadLimitKg, getShelfLevelPalletSlotDepth, getShelfLevelPalletSlotWidth,
+  getShelfLevelHeight, getShelfLevelLoadLimitKg, getShelfLevelPalletSlotDepth, getShelfLevelPalletSlotWidth,
   getShelfLevelPalletSlotX, getShelfLevelPalletSlotZ, getShelfLevelSlotCount, getShelfLevelY,
-  getShelfTotalHeight, isGroundPositionInsideZone,
+  getShelfTotalHeight, isGroundPositionInsideZone, isStorageFloorZone,
   type Box, type FloorZone, type Pallet, type Shelf, type WarehouseState,
 } from './warehouseStore';
 
@@ -20,12 +21,8 @@ const MAX_COPY_ROWS = 10_000;
 const LEVEL_GAP = 0.064;
 const PALLET_CARGO_CLEARANCE = 0.084;
 
-function isStorageFloorZone(kind: string) {
-  return kind === 'storage' || kind === 'freeStorage' || kind === 'universal';
-}
-
 export type EquipmentCopyType = 'shelf' | 'pallet' | 'box';
-export type WarehouseCopyRequest = { type: EquipmentCopyType; id: string; count: number; contents: boolean; palletId?: string };
+export type WarehouseCopyRequest = { type: EquipmentCopyType; id: string; count: number; contents: boolean; palletId?: string; floorPositions?: Point[] };
 
 type Destination =
   | { kind: 'floor'; center: Point; zoneId?: string }
@@ -76,8 +73,10 @@ function clearance(shelf: Shelf, level: number) {
   return Infinity;
 }
 
-export function palletCargoHeight(shelf: Shelf, level: number, palletHeight: number) {
-  return Math.max(0, clearance(shelf, level) + LEVEL_GAP - PALLET_CARGO_CLEARANCE - palletHeight);
+function palletCargoHeight(shelf: Shelf, level: number, palletHeight: number) {
+  return level + 1 < shelf.beamTiers
+    ? Math.max(0, getShelfLevelHeight(shelf, level) - PALLET_CARGO_CLEARANCE - palletHeight)
+    : Infinity;
 }
 
 function footprintCorners(center: Point, width: number, depth: number, rotation: number): Point[] {
@@ -177,8 +176,10 @@ function planBoxesOnPallet(
   if (!center) return [];
   const size = palletSize(pallet, shelf);
   const peers = state.boxes.filter(row => row.parentPalletId === pallet.id).sort((a,b) => a.position-b.position);
+  const hasItems = state.items.some(row => row.palletId === pallet.id && !row.boxId);
+  const cargo = getPalletCargoAreas(size.sizeD, hasItems, true);
   const [width,depth] = extent(box.sizeW, box.sizeD, box.rotation ?? 0);
-  if (width > size.sizeW || depth > size.sizeD) return [];
+  if (width > size.sizeW || depth > cargo.boxDepth) return [];
   const availableHeight = shelf ? palletCargoHeight(shelf, level, size.sizeH) : Infinity;
   const maxSlot = peers.reduce((last, row) => Math.max(last, row.position), -1);
   const load = itemWeight(items);
@@ -192,7 +193,7 @@ function planBoxesOnPallet(
   }
   const rotation = (shelf?.rotation ?? 0) + (pallet.rotation ?? 0);
   const firstY = shelf ? shelfDeck(shelf, level) : 0;
-  const newBoxes = layoutPalletBoxes([...peers,...copies], size.sizeW, size.sizeD, size.sizeH)
+  const newBoxes = layoutPalletBoxes([...peers,...copies], size.sizeW, cargo.boxDepth, size.sizeH, cargo.boxOffsetZ)
     .slice(peers.length);
   return newBoxes.map(row => {
     const [x,y,z] = row.position;
@@ -249,6 +250,27 @@ function planOnFloor(state: Layout, plan: WarehouseCopyPlan, anchor: Point, size
   const minZ=floor.centerZ-floor.depth/2,maxZ=floor.centerZ+floor.depth/2;
   const stepX=width+.15,stepZ=depth+(request.type==='shelf'?1:.15);
   const radius=Math.hypot(width,depth)/2;
+  const addPosition = (center: Point) => {
+    if (!center.every(Number.isFinite)) return false;
+  const points=footprintCorners(center,width,depth,rotation);
+  if (points.some(([x,z])=>x<minX||x>maxX||z<minZ||z>maxZ)) return false;
+  const footprint={center,width,depth,rotation};
+  if (obstacles.some(peer=>Math.hypot(peer.center[0]-center[0],peer.center[1]-center[1])<=radius+Math.hypot(peer.width,peer.depth)/2+.02
+      && footprintsOverlap(footprint,peer))) return false;
+  if (roomZone && !polygonCoveredByZones(points,[roomZone])) return false;
+  if (allowed && !polygonCoveredByZones(points,[allowed])) return false;
+  if (restricted.some(zone=>zone.maxX>=center[0]-radius && zone.minX<=center[0]+radius
+      && zone.maxZ>=center[1]-radius && zone.minZ<=center[1]+radius &&
+      findZoneConflicts([asZone(points),zone]).length>0)) return false;
+  obstacles.push(footprint);
+  plan.destinations.push({kind:'floor',center,zoneId:allowed?.id});
+  plan.ghosts.push({position:[center[0],baseY+height/2,center[1]],rotation,size,levels});
+    return true;
+  };
+  if (request.floorPositions) {
+    for (const center of request.floorPositions.slice(0,request.count)) addPosition(center);
+    if (plan.destinations.length === request.count) return;
+  }
   for (let ring=1;ring<=30 && plan.destinations.length<request.count;ring++) {
     const offsets:Point[]=[];
     for (let i=-ring;i<=ring;i++) {
@@ -258,19 +280,7 @@ function planOnFloor(state: Layout, plan: WarehouseCopyPlan, anchor: Point, size
     offsets.sort(([ax,az],[bx,bz])=> Math.abs(az)-Math.abs(bz)||Math.abs(ax)-Math.abs(bx));
     for (const [dx,dz] of offsets) {
       const center=transformXZ(anchor,dx*stepX,dz*stepZ,rotation);
-      const points=footprintCorners(center,width,depth,rotation);
-      if (points.some(([x,z])=>x<minX||x>maxX||z<minZ||z>maxZ)) continue;
-      const footprint={center,width,depth,rotation};
-      if (obstacles.some(peer=>Math.hypot(peer.center[0]-center[0],peer.center[1]-center[1])<=radius+Math.hypot(peer.width,peer.depth)/2+.02
-          && footprintsOverlap(footprint,peer))) continue;
-      if (roomZone && !polygonCoveredByZones(points,[roomZone])) continue;
-      if (allowed && !polygonCoveredByZones(points,[allowed])) continue;
-      if (restricted.some(zone=>zone.maxX>=center[0]-radius && zone.minX<=center[0]+radius
-          && zone.maxZ>=center[1]-radius && zone.minZ<=center[1]+radius &&
-          findZoneConflicts([asZone(points),zone]).length>0)) continue;
-      obstacles.push(footprint);
-      plan.destinations.push({kind:'floor',center,zoneId:allowed?.id});
-      plan.ghosts.push({position:[center[0],baseY+height/2,center[1]],rotation,size,levels});
+      addPosition(center);
       if (plan.destinations.length===request.count) return;
     }
   }

@@ -26,6 +26,7 @@ type MobileShelf = {
   position: [number, number, number];
   rotation: number;
   beamTiers: number;
+  removedLevels?: number[];
   levelHeight: number;
   levelHeights?: number[];
   width: number;
@@ -275,7 +276,7 @@ function MobileWarehouseMap({
                   <meshStandardMaterial color="#991b1b" />
                 </mesh>
               ))}
-              {Array.from({ length: tiers }).map((_, level) => (
+              {Array.from({ length: tiers }).map((_, level) => !shelf.removedLevels?.includes(level) && (
                 <mesh key={level} castShadow receiveShadow position={[0, Math.max(0.12, mobileShelfLevelY(shelf, level) + 0.1), 0]}>
                   <boxGeometry args={[shelf.width, 0.08, shelf.depth]} />
                   <meshStandardMaterial color="#1e293b" />

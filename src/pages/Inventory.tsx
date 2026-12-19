@@ -1,10 +1,11 @@
 import { WarehouseHeader } from '@/components/warehouse/WarehouseHeader';
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { AlertTriangle, ArrowLeft, CheckCircle2, ClipboardCheck, ScanLine, Trash2 } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, CheckCircle2, ClipboardCheck, RotateCcw, ScanLine, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import {
   parseItemQrPayload,
+  isGroundPositionInsideZone,
   useWarehouseStore,
   type Box,
   type FloorZone,
@@ -16,8 +17,10 @@ import { useAuthStore } from '@/store/authStore';
 import { useWarehouseSync } from '@/hooks/useWarehouseSync';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
+import { parseLocationQr, readLocationQrUrl } from '@/lib/warehouseLocationQr';
 
 type InventoryObjectType = 'item' | 'box' | 'pallet' | 'shelf';
+type InventoryCode = { id: string; type?: InventoryObjectType | 'zone'; exact?: boolean };
 type InventoryTarget =
   | { type: 'zone'; id: string; label: string; zone: FloorZone }
   | { type: 'shelf'; id: string; label: string; shelf: Shelf };
@@ -35,9 +38,22 @@ interface FoundObject {
   key: string;
   label: string;
   type: InventoryObjectType;
+  quantity?: number;
 }
 
 const normalize = (value: string) => value.trim().toLowerCase().replace(/\s+/g, ' ');
+const matchesScope = (row: {roomId?: string; floorIndex?: number}, area: FloorZone) =>
+  (row.roomId || 'room_main') === (area.roomId || 'room_main') && (row.floorIndex ?? 0) === (area.floorIndex ?? 0);
+
+function findByCode<T extends { id: string; name?: string }>(rows: T[], code: InventoryCode) {
+  const exact = rows.find(row => row.id === code.id);
+  if (exact || code.exact) return exact;
+  const normalized = normalize(code.id);
+  const legacyId = rows.find(row => normalize(row.id) === normalized);
+  if (legacyId) return legacyId;
+  const names = rows.filter(row => normalize(row.name || '') === normalized);
+  return names.length === 1 ? names[0] : undefined;
+}
 
 const objectTypeLabel: Record<InventoryObjectType, string> = {
   item: 'Товар',
@@ -46,33 +62,8 @@ const objectTypeLabel: Record<InventoryObjectType, string> = {
   shelf: 'Стеллаж',
 };
 
-function findZoneByScan(id: string, zones: FloorZone[]) {
-  const needle = normalize(id);
-  return zones.find((zone) => normalize(zone.id) === needle || normalize(zone.name || '') === needle) || null;
-}
-
-function findShelfByScan(id: string, shelves: Shelf[]) {
-  const needle = normalize(id);
-  return shelves.find((shelf) => normalize(shelf.id) === needle || normalize(shelf.name || '') === needle) || null;
-}
-
-function findPalletByScan(id: string, pallets: Pallet[]) {
-  const needle = normalize(id);
-  return pallets.find((pallet) => normalize(pallet.id) === needle || normalize(pallet.name || '') === needle) || null;
-}
-
-function findBoxByScan(id: string, boxes: Box[]) {
-  const needle = normalize(id);
-  return boxes.find((box) => normalize(box.id) === needle || normalize(box.name || '') === needle) || null;
-}
-
-function findItemByScan(id: string, items: WarehouseItem[]) {
-  const needle = normalize(id);
-  return items.find((item) => normalize(item.id) === needle || normalize(item.name || '') === needle) || null;
-}
-
 function itemKey(item: WarehouseItem) {
-  return `item:${normalize(item.name || item.id)}`;
+  return `item:${item.id}`;
 }
 
 function addEntry(entries: Map<string, InventoryEntry>, entry: InventoryEntry) {
@@ -134,8 +125,11 @@ function buildShelfExpected(target: Shelf, pallets: Pallet[], boxes: Box[], item
 
 function buildZoneExpected(target: FloorZone, shelves: Shelf[], pallets: Pallet[], boxes: Box[], items: WarehouseItem[]) {
   const entries = new Map<string, InventoryEntry>();
-  const inZone = (pos?: [number, number] | null) =>
-    !!pos && pos[0] >= target.minX && pos[0] <= target.maxX && pos[1] >= target.minZ && pos[1] <= target.maxZ;
+  const inZone = (pos?: [number, number] | null) => isGroundPositionInsideZone(pos, target);
+  shelves = shelves.filter(row => matchesScope(row, target));
+  pallets = pallets.filter(row => matchesScope(row, target));
+  boxes = boxes.filter(row => matchesScope(row, target));
+  items = items.filter(row => matchesScope(row, target));
 
   const zoneShelves = shelves.filter((shelf) => inZone([shelf.position[0], shelf.position[2]]));
   const zoneShelfIds = new Set(zoneShelves.map((shelf) => shelf.id));
@@ -184,19 +178,23 @@ function buildZoneExpected(target: FloorZone, shelves: Shelf[], pallets: Pallet[
 export default function Inventory() {
   const navigate = useNavigate();
   const token = useAuthStore((s) => s.token);
+  const companyId = useAuthStore((s) => s.user?.companyId);
   const shelves = useWarehouseStore((s) => s.shelves);
   const pallets = useWarehouseStore((s) => s.pallets);
   const boxes = useWarehouseStore((s) => s.boxes);
   const items = useWarehouseStore((s) => s.items);
   const floorZones = useWarehouseStore((s) => s.floorZones);
 
-  useWarehouseSync(token);
+  const warehouseLoad = useWarehouseSync(token);
 
   const [target, setTarget] = useState<InventoryTarget | null>(null);
+  const currentTarget = useRef<InventoryTarget | null>(null);
   const [manualRaw, setManualRaw] = useState('');
   const [scannedCounts, setScannedCounts] = useState<Record<string, number>>({});
   const [foundObjects, setFoundObjects] = useState<Record<string, FoundObject>>({});
   const [finished, setFinished] = useState(false);
+  const isFinished = useRef(false);
+  const pendingScans = useRef<string[]>([]);
 
   const expected = useMemo(() => {
     if (!target) return [];
@@ -220,53 +218,64 @@ export default function Inventory() {
     }));
 
   const resolveScan = useCallback(
-    (raw: string) => {
+    (raw: string): InventoryCode | null => {
+      const location = parseLocationQr(readLocationQrUrl(raw));
+      if (location) return location.companyId === companyId && location.target.kind === 'zone'
+        ? { id: location.target.id, type: 'zone', exact: true } : null;
+      const rawId = raw.trim().split('/public/item/').pop()?.split(/[?#]/)[0] || '';
+      let decoded = rawId;
+      try { decoded = decodeURIComponent(rawId); } catch { /* legacy code */ }
+      const stable = /^warehouse-object:([1-9]\d*):(item|box|zone):(.+)$/.exec(decoded);
+      if (stable) return Number(stable[1]) === companyId
+        ? { id: stable[3], type: stable[2] as InventoryCode['type'], exact: true } : null;
+      const label = /^warehouse-label:([1-9]\d*):(shelf|pallet):(.+)$/.exec(decoded);
+      if (label) {
+        const row = (label[2] === 'shelf' ? shelves : pallets).find(object => object.labelId === label[3]);
+        return Number(label[1]) === companyId && row
+          ? { id: row.id, type: label[2] as 'shelf' | 'pallet', exact: true } : null;
+      }
+      if (/^warehouse-(?:object|label|location):/.test(decoded)) return null;
       const parsed = parseItemQrPayload(raw);
       if (!parsed || parsed.kind === 'draft') return null;
-      return parsed.id;
+      return { id: parsed.id };
     },
-    [],
+    [companyId, pallets, shelves],
   );
 
-  const setInventoryTarget = useCallback(
-    (id: string) => {
-      const zone = findZoneByScan(id, floorZones);
-      if (zone) {
-        setTarget({ type: 'zone', id: zone.id, label: zone.name || zone.id, zone });
-        setScannedCounts({});
-        setFoundObjects({});
-        setFinished(false);
-        toast.success(`Цель инвентаризации: зона «${zone.name || zone.id}»`);
-        return true;
-      }
+  const startCount = useCallback((next: InventoryTarget | null) => {
+    currentTarget.current = next;
+    isFinished.current = false;
+    setTarget(next);
+    setManualRaw('');
+    setScannedCounts({});
+    setFoundObjects({});
+    setFinished(false);
+  }, []);
+  useEffect(() => {
+    pendingScans.current = [];
+    startCount(null);
+  }, [companyId, startCount]);
 
-      const shelf = findShelfByScan(id, shelves);
-      if (shelf) {
-        setTarget({ type: 'shelf', id: shelf.id, label: shelf.name || shelf.id, shelf });
-        setScannedCounts({});
-        setFoundObjects({});
-        setFinished(false);
-        toast.success(`Цель инвентаризации: стеллаж «${shelf.name || shelf.id}»`);
-        return true;
-      }
-
-      return false;
-    },
-    [floorZones, shelves],
-  );
+  const findTarget = useCallback((code: InventoryCode): InventoryTarget | null => {
+    const zone = !code.type || code.type === 'zone' ? findByCode(floorZones, code) : undefined;
+    if (zone) return { type: 'zone', id: zone.id, label: zone.name || zone.id, zone };
+    const shelf = !code.type || code.type === 'shelf' ? findByCode(shelves, code) : undefined;
+    return shelf ? { type: 'shelf', id: shelf.id, label: shelf.name || shelf.id, shelf } : null;
+  }, [floorZones, shelves]);
 
   const resolveObject = useCallback(
-    (id: string): FoundObject | null => {
-      const item = findItemByScan(id, items);
-      if (item) return { key: itemKey(item), label: item.name || item.id, type: 'item' };
+    (code: InventoryCode): FoundObject | null => {
+      const item = !code.type || code.type === 'item' ? findByCode(items, code) : undefined;
+      if (item) return { key: itemKey(item), label: item.name || item.id, type: 'item',
+        quantity: item.boxId ? Math.max(1, Math.floor(Number(item.quantity || 1))) : undefined };
 
-      const box = findBoxByScan(id, boxes);
+      const box = !code.type || code.type === 'box' ? findByCode(boxes, code) : undefined;
       if (box) return { key: `box:${box.id}`, label: box.name || box.id, type: 'box' };
 
-      const pallet = findPalletByScan(id, pallets);
+      const pallet = !code.type || code.type === 'pallet' ? findByCode(pallets, code) : undefined;
       if (pallet) return { key: `pallet:${pallet.id}`, label: pallet.name || pallet.id, type: 'pallet' };
 
-      const shelf = findShelfByScan(id, shelves);
+      const shelf = !code.type || code.type === 'shelf' ? findByCode(shelves, code) : undefined;
       if (shelf) return { key: `shelf:${shelf.id}`, label: shelf.name || shelf.id, type: 'shelf' };
 
       return null;
@@ -274,32 +283,117 @@ export default function Inventory() {
     [boxes, items, pallets, shelves],
   );
 
+  const inferTarget = useCallback((found: FoundObject) => {
+    const [type, ...idParts] = found.key.split(':');
+    const id = idParts.join(':');
+    const item = type === 'item' ? items.find(row => row.id === id) : undefined;
+    const box = boxes.find(row => row.id === (type === 'box' ? id : item?.boxId));
+    const pallet = pallets.find(row => row.id === (type === 'pallet' ? id : box?.parentPalletId ?? item?.palletId));
+    const shelfId = pallet?.shelfId ?? box?.shelfId ?? item?.shelfId;
+    if (shelfId) return findTarget({ id: shelfId, type: 'shelf', exact: true });
+    const object = pallet ?? box ?? item;
+    if (!object) return null;
+    const zones = floorZones.filter(zone => matchesScope(object, zone) &&
+      isGroundPositionInsideZone(object.groundPosition, zone));
+    return zones.length === 1 ? findTarget({ id: zones[0].id, type: 'zone', exact: true }) : null;
+  }, [boxes, findTarget, floorZones, items, pallets]);
+
   const handleScanText = useCallback(
     (text: string) => {
-      const id = resolveScan(text);
-      if (!id) {
+      if (warehouseLoad === 'loading') {
+        if (pendingScans.current.length < 32) pendingScans.current.push(text);
+        return;
+      }
+      if (warehouseLoad === 'error') {
+        toast.error('Не удалось загрузить склад. Откройте инвентаризацию снова.');
+        return;
+      }
+      if (isFinished.current) {
+        toast.info('Нажмите «Повторить инвентаризацию», чтобы начать новый подсчёт.');
+        return;
+      }
+      const code = resolveScan(text);
+      if (!code) {
         toast.error('Не удалось распознать QR');
         return;
       }
 
-      if (!target) {
-        if (!setInventoryTarget(id)) toast.error('Сначала отсканируйте QR зоны или стеллажа');
-        return;
+      if (!currentTarget.current) {
+        const area = findTarget(code);
+        if (area) { startCount(area); return; }
       }
-
-      const found = resolveObject(id);
+      const found = resolveObject(code);
       if (!found) {
         toast.error('Объект не найден в текущем складе');
         return;
       }
+      if (!currentTarget.current) {
+        const area = inferTarget(found);
+        if (!area) { toast.error('Отсканируйте QR зоны или стеллажа для этой позиции'); return; }
+        startCount(area);
+      }
 
-      setScannedCounts((prev) => ({ ...prev, [found.key]: (prev[found.key] || 0) + 1 }));
+      setScannedCounts(prev => ({
+        ...prev,
+        [found.key]: found.type === 'box' || found.quantity !== undefined
+          ? Math.max(prev[found.key] || 0, found.quantity ?? 1)
+          : (prev[found.key] || 0) + 1,
+      }));
       setFoundObjects((prev) => ({ ...prev, [found.key]: found }));
-      setFinished(false);
       toast.success(`${objectTypeLabel[found.type]} «${found.label}» учтён`);
     },
-    [resolveObject, resolveScan, setInventoryTarget, target],
+    [findTarget, inferTarget, resolveObject, resolveScan, startCount, warehouseLoad],
   );
+
+  const scanHandler = useRef(handleScanText);
+  useEffect(() => {
+    scanHandler.current = handleScanText;
+    if (warehouseLoad === 'ready') {
+      for (const code of pendingScans.current.splice(0)) handleScanText(code);
+    }
+  }, [handleScanText, warehouseLoad]);
+  useEffect(() => {
+    let scan = '';
+    let lastKeyAt = 0;
+    const clearScan = () => { scan = ''; };
+    const onScannerKey = (event: KeyboardEvent) => {
+      const target = event.target;
+      if (event.defaultPrevented || event.isComposing || event.ctrlKey || event.altKey || event.metaKey ||
+        (target instanceof Element && target.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="dialog"], [role="menu"], [role="listbox"]'))) {
+        clearScan();
+        return;
+      }
+
+      const now = performance.now();
+      if (now - lastKeyAt > 300) clearScan();
+      if (event.key === 'Enter' && !event.shiftKey && !event.repeat && scan.trim().length >= 3) {
+        const code = scan.trim();
+        clearScan();
+        event.preventDefault();
+        event.stopPropagation();
+        scanHandler.current(code);
+        return;
+      }
+      if (event.key.length === 1 && !event.repeat) {
+        if (event.key === ' ' && scan) event.preventDefault();
+        if (scan.length >= 4096) clearScan();
+        scan += event.key;
+        lastKeyAt = now;
+      } else if (event.key !== 'Shift') {
+        clearScan();
+      }
+    };
+    window.addEventListener('keydown', onScannerKey, true);
+    window.addEventListener('blur', clearScan);
+    document.addEventListener('focusin', clearScan);
+    document.addEventListener('pointerdown', clearScan, true);
+    return () => {
+      window.removeEventListener('keydown', onScannerKey, true);
+      window.removeEventListener('blur', clearScan);
+      document.removeEventListener('focusin', clearScan);
+      document.removeEventListener('pointerdown', clearScan, true);
+    };
+  }, []);
 
   const applyManual = useCallback(() => {
     const text = manualRaw.trim();
@@ -311,11 +405,26 @@ export default function Inventory() {
     setManualRaw('');
   }, [handleScanText, manualRaw]);
 
+  const confirmBoxContents = (boxId: string) => {
+    if (isFinished.current) return;
+    const contents = items.filter(item => item.boxId === boxId);
+    setScannedCounts(prev => {
+      const counts = { ...prev };
+      for (const item of contents) {
+        const key = itemKey(item);
+        counts[key] = Math.max(counts[key] || 0, expectedByKey.get(key)?.quantity ?? 0);
+      }
+      return counts;
+    });
+    toast.success('Содержимое коробки учтено');
+  };
+
   const finishInventory = useCallback(() => {
     if (!target) {
       toast.error('Сначала выберите зону или стеллаж');
       return;
     }
+    isFinished.current = true;
     setFinished(true);
     if (missing.length === 0 && extras.length === 0) {
       toast.success(`Инвентаризация «${target.label}»: всё сошлось`);
@@ -324,13 +433,12 @@ export default function Inventory() {
     toast.error(`Инвентаризация «${target.label}»: есть расхождения`);
   }, [extras.length, missing.length, target]);
 
-  const reset = useCallback(() => {
-    setTarget(null);
-    setManualRaw('');
-    setScannedCounts({});
-    setFoundObjects({});
-    setFinished(false);
-  }, []);
+  const repeatInventory = () => {
+    if (!target) return;
+    const next = findTarget({ id: target.id, type: target.type, exact: true });
+    if (!next) { toast.error('Область больше не найдена на складе'); return; }
+    startCount(next);
+  };
 
   return (
     <div className="flex min-h-screen flex-col bg-gradient-to-br from-slate-50 to-slate-100">
@@ -346,13 +454,13 @@ export default function Inventory() {
             <ArrowLeft className="h-4 w-4" />
           </button>
           <div className="min-w-0 flex-1">
-            <h1 className="text-sm font-black uppercase tracking-wide text-slate-950">Инвентаризация</h1>
-            <p className="text-[11px] text-slate-500">{target ? target.label : 'Сначала отсканируйте зону или стеллаж'}</p>
+            <h1 className="text-sm font-black uppercase tracking-wide text-slate-950">Быстрая инвентаризация</h1>
+            <p className="text-[11px] text-slate-500">{target ? target.label : 'Готово к сканированию'}</p>
           </div>
           {(target || scannedTotal > 0) && (
             <button
               type="button"
-              onClick={reset}
+              onClick={() => startCount(null)}
               className="inline-flex h-9 items-center gap-1 rounded-xl border border-rose-200 bg-rose-50 px-3 text-xs font-bold text-rose-700 transition-colors hover:bg-rose-100"
             >
               <Trash2 className="h-3.5 w-3.5" />
@@ -372,12 +480,17 @@ export default function Inventory() {
               <div>
                 <h2 className="text-sm font-black text-slate-950">{target ? target.label : 'Цель не выбрана'}</h2>
                 <p className="mt-1 text-xs leading-relaxed text-slate-500">
-                  {target ? 'Сканируйте все объекты внутри выбранной области.' : 'Первым QR должен быть стеллаж или зона хранения.'}
+                  {target ? 'Сканируйте объекты внутри выбранной области.' : 'Отсканируйте QR товара, коробки, зоны или стеллажа.'}
                 </p>
               </div>
             </div>
 
+            <p className="mb-3 text-xs font-medium text-slate-700" role="status">
+              {warehouseLoad === 'loading' ? 'Загружаем склад. Сканы будут учтены после загрузки.'
+                : warehouseLoad === 'error' ? 'Склад не загрузился.' : 'USB-сканер готов. Сканируйте QR прямо на этой странице.'}
+            </p>
             <Textarea
+              aria-label="Ручной ввод QR"
               value={manualRaw}
               onChange={(event) => setManualRaw(event.target.value)}
               onKeyDown={(event) => {
@@ -387,8 +500,7 @@ export default function Inventory() {
                 }
               }}
               className="min-h-[118px] resize-none font-mono text-xs"
-              placeholder="Вставьте QR или наведите USB-сканер сюда..."
-              autoFocus
+              placeholder="Или вставьте QR вручную"
             />
 
             <Button type="button" className="mt-3 h-11 w-full font-bold" onClick={applyManual}>
@@ -412,9 +524,13 @@ export default function Inventory() {
             </div>
           </div>
 
-          <Button type="button" className="h-12 w-full font-black" disabled={!target} onClick={finishInventory}>
-            Завершить инвентаризацию
-          </Button>
+          {finished
+            ? <Button type="button" className="h-12 w-full font-black" onClick={repeatInventory}>
+                <RotateCcw className="mr-2 h-4 w-4" aria-hidden="true" /> Повторить инвентаризацию
+              </Button>
+            : <Button type="button" className="h-12 w-full font-black" disabled={!target} onClick={finishInventory}>
+                Завершить инвентаризацию
+              </Button>}
 
           {finished && (
             <div
@@ -441,7 +557,7 @@ export default function Inventory() {
 
         <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-[0_1px_3px_rgba(15,23,42,0.04)]">
           <h2 className="text-sm font-black text-slate-950">Сверка</h2>
-          <p className="mt-1 text-xs text-slate-500">Позиции группируются по QR товара, поэтому одинаковые товары считаются штуками.</p>
+          <p className="mt-1 text-xs text-slate-500">После сканирования коробки сверьте её содержимое и подтвердите подсчёт.</p>
 
           <div className="mt-4 max-h-[64vh] space-y-2 overflow-auto pr-1">
             {expected.length === 0 && (
@@ -453,6 +569,10 @@ export default function Inventory() {
             {expected.map((entry) => {
               const scanned = scannedCounts[entry.key] || 0;
               const ok = scanned >= entry.quantity;
+              const uncheckedContents = !finished && entry.type === 'box' && scanned > 0
+                ? items.filter(item => item.boxId === entry.id &&
+                    (scannedCounts[itemKey(item)] || 0) < (expectedByKey.get(itemKey(item))?.quantity || 0))
+                : [];
               return (
                 <div key={entry.key} className={`rounded-2xl border p-3 ${ok ? 'border-emerald-100 bg-emerald-50/70' : 'border-slate-200 bg-white'}`}>
                   <div className="flex items-start justify-between gap-3">
@@ -466,6 +586,18 @@ export default function Inventory() {
                       {Math.min(scanned, entry.quantity)}/{entry.quantity}
                     </span>
                   </div>
+                  {uncheckedContents.length > 0 && (
+                    <div className="mt-2 space-y-2 border-t border-slate-200 pt-2">
+                      <ul className="text-xs text-slate-600">
+                        {uncheckedContents.map(item => (
+                          <li key={item.id}>{item.name || item.id} · {expectedByKey.get(itemKey(item))?.quantity} шт.</li>
+                        ))}
+                      </ul>
+                      <Button type="button" size="sm" onClick={() => confirmBoxContents(entry.id)}>
+                        Подтвердить содержимое
+                      </Button>
+                    </div>
+                  )}
                 </div>
               );
             })}

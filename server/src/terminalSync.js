@@ -2,7 +2,7 @@ import { getMobileItemInfo, applyMobileItemAction, getWarehouseState, logEmploye
 import { writeAuditEvent, writeWarehouseMovements } from './audit.js';
 
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
-const types = new Set(['login','logout','scan','search','catalog','card','add_one','remove_one','cancel']);
+const types = new Set(['apply_label','login','logout','scan','search','catalog','card','add_one','remove_one','cancel']);
 export function installTerminalLog(db) {
   db.exec(`CREATE TABLE IF NOT EXISTS terminal_log (
     company_id bigint NOT NULL, user_id bigint NOT NULL, login text NOT NULL,
@@ -37,6 +37,15 @@ export function syncPacket(db, product, user, packet) {
       db.prepare('INSERT INTO terminal_log(company_id,user_id,login,packet_id,kind,code,payload,receipt) VALUES (?,?,?,?,?,?,?,?)')
         .run(companyId,userId,userLogin,id,kind,code,payload,JSON.stringify(ack));
       return ack;
+    }
+    if(kind==='apply_label'){
+      if(!user.permissions.includes('edit_warehouse')) return save({status:'conflict',error:'Нет прав на маркировку'});
+      const label=db.prepare(`UPDATE virtual_labels SET applied_at=clock_timestamp(),applied_by=?
+        WHERE company_id=? AND code=? AND applied_at IS NULL RETURNING label_id,name,kind`).get(userLogin,companyId,code);
+      if(!label) return save({status:'conflict',error:'Этикетка уже наклеена или отсутствует на складе'});
+      writeAuditEvent(db,{...actor,source:'warehouse_mobile',actionType:'apply_label',entityType:'virtual_label',
+        entityId:label.label_id,entityName:label.name,details:{deviceTime:at,kind:label.kind}});
+      return save({status:'ok',labelId:label.label_id});
     }
     if(!stock) return save({status:'ok'});
     const reject=error=>save({status:'conflict',error});

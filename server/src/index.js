@@ -24,6 +24,7 @@ import { randomInt, randomBytes, randomUUID } from 'node:crypto';
 import {
   initWarehouseSchema,
   getWarehouseState,
+  getWarehouseSalesItems,
   saveWarehouseState,
   searchItems,
   getMobileItemInfo,
@@ -108,8 +109,10 @@ const postgres = Boolean(process.env.DATABASE_URL);
 const SKIP_DB_BOOTSTRAP = postgres || process.env.SKIP_DB_BOOTSTRAP === "true";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const JWT_SECRET = process.env.JWT_SECRET || 'dev-only-secret-change-me';
+const JWT_SECRET = process.env.JWT_SECRET || randomBytes(32).toString('hex');
 const PORT = Number(process.env.PORT) || 3001;
+const listenHost = process.env.HOST || (postgres ? '127.0.0.1' : '0.0.0.0');
+const staticDistDir = process.env.STATIC_DIR || join(__dirname, '..', '..', 'dist');
 const DEFAULT_COMPANY = process.env.DEFAULT_COMPANY || 'Умный склад';
 // Cookie scope is shared by the two local ports. Match the dedicated XYZ client.
 const AUTH_COOKIE = process.env.SCLAD_UWB_XYZ_ONLY === '1' ? 'warehouse_xyz_auth_token' : 'warehouse_auth_token';
@@ -1148,6 +1151,7 @@ function getPublicHealthStatus() {
     ok,
     status: ok ? 'ok' : 'degraded',
     service: 'smartspace-api',
+    localWarehouse, terminalApi: postgres ? 2 : 0,
     now: new Date().toISOString(),
     startedAt: new Date(Date.now() - process.uptime() * 1000).toISOString(),
     uptimeSeconds: Math.floor(process.uptime()),
@@ -1164,8 +1168,10 @@ app.get('/api/health', (req, res) => {
 });
 
 const productDb = attachProductDatabase(db, process.env.PRODUCT_DB_PATH || join(dataDir,'product-state.db'), { postgres });
-const product = createProductLifecycle(productDb);
-if (!SKIP_DB_BOOTSTRAP) startProductEmails(productDb,product);
+// factory_local serves the same local edition with or without a packaged dist.
+const localWarehouse = true;
+const product = createProductLifecycle(productDb, { localWarehouse });
+if (!localWarehouse && !SKIP_DB_BOOTSTRAP) startProductEmails(productDb,product);
 
 function serializeUser(userRow) {
   if (!userRow) return null;
@@ -4352,6 +4358,19 @@ app.post('/api/warehouse/import', authMiddleware, requirePermission('edit_wareho
   }catch(e){console.error(e);res.status(500).json({error:'Не удалось импортировать товары'});}
 });
 
+app.get('/api/warehouse/virtual-stock', authMiddleware, requirePermission('view_warehouse'), (req, res) => {
+  if (!req.user.companyId) return res.status(403).json({ error: 'Выберите склад компании' });
+  try {
+    const items = getWarehouseSalesItems(db, req.user.companyId)
+      .map(({ id, name, oneCId, quantity }) => ({ id, name, oneCId, quantity }));
+    res.set('Cache-Control', 'private, no-store');
+    res.json({ items });
+  } catch (error) {
+    console.error(error);
+    res.status(500).json({ error: 'Не удалось получить остатки для продаж' });
+  }
+});
+
 app.get('/api/warehouse/state', authMiddleware, requirePermission('view_warehouse'), (req, res) => {
   try {
     if (!req.user.companyId) {
@@ -4402,7 +4421,9 @@ app.put('/api/warehouse/state', authMiddleware, requirePermission('edit_warehous
     };
     const movements = writeWarehouseMovements(auditDb, beforeState, afterState, actor);
     const auditEvents = writeWarehouseDiff(auditDb, beforeState, afterState, actor);
-    res.json({ ok: true, auditEvents, movements });
+    const label = ({ id, labelId, locationLabelId }) => ({ id, labelId, locationLabelId });
+    res.json({ ok: true, auditEvents, movements, revision: afterState.revision,
+      labels: { shelves: afterState.shelves.map(label), pallets: afterState.pallets.map(label) } });
   } catch (e) {
     console.error(e);
     writeAuditEvent(auditDb, {
@@ -4426,7 +4447,8 @@ app.put('/api/warehouse/state', authMiddleware, requirePermission('edit_warehous
         : null,
       details: { error: e instanceof Error ? e.message : String(e) },
     });
-    res.status(e?.code==='PRODUCTION_STOCK_CONFLICT'?409:500).json({ error: e?.code==='PRODUCTION_STOCK_CONFLICT'?e.message:'Ошибка сохранения склада',code:e?.code });
+    const conflict = ['PRODUCTION_STOCK_CONFLICT','TIER_CONFLICT','STALE_WAREHOUSE_SNAPSHOT'].includes(e?.code);
+    res.status(conflict ? 409 : 500).json({ error: conflict ? e.message : 'Ошибка сохранения склада', code: e?.code });
   }
 });
 
@@ -4557,23 +4579,62 @@ function formatSqliteDate(date) {
   return date.toISOString().slice(0, 19).replace('T', ' ');
 }
 
-if (postgres && process.env.HOST === '127.0.0.1' && process.env.TSD_INTERFACE && Number(PORT)===3101) {
+if (postgres && localWarehouse) {
   const { installTerminalLog, syncPacket } = await import('./terminalSync.js');
   const { startWifi } = await import('../../tsd/wifi.mjs');
   installTerminalLog(db);
-  const getAddress = startWifi();
-  app.get('/api/terminal/status',authMiddleware,requirePermission('view_warehouse'),(req,res)=>{
-    const rows = db.prepare(`SELECT login,kind,code,received_at,receipt::jsonb->>'status' AS status
+  const {destinations}=await import('./labelDevices.js');
+  const {printPacket,installLabelPrinting}=await import('./terminalPrint.js');
+  installLabelPrinting(app,db,authMiddleware,requirePermission);
+  app.get('/api/terminal/printers',authMiddleware,requirePermission('edit_warehouse'),async (req,res)=>{
+    res.set('Cache-Control','no-store');
+    try {
+      const rows=await destinations();
+      const titles=Object.fromEntries(rows.filter(r=>r.network).map(r=>[r.name,r.label+' · '+r.network+' · '+r.address]));
+      res.json({printers:rows.map(r=>r.name),titles});
+    }
+    catch {res.json({printers:[],error:'Проверьте подключение принтера к серверу склада'})}
+  });
+  const { installVirtualLabels, specColumns } = await import('./virtualLabels.js');
+  const { labelDetails } = await import('../../shared/virtualLabel.mjs');
+  app.post('/api/terminal/labels',authMiddleware,requirePermission('view_warehouse'),(req,res)=>{
+    if(!req.user.companyId)return res.sendStatus(403);
+    const q=String(req.body?.query||'').trim().slice(0,120).replaceAll('\0','');
+    const results=db.prepare(`SELECT code AS id,label_id,name,kind,applied_at,${specColumns} FROM virtual_labels
+      WHERE company_id=? AND (strpos(lower(label_id),lower(?))>0 OR strpos(lower(name),lower(?))>0)
+      ORDER BY (lower(label_id)=lower(?)) DESC, applied_at IS NULL DESC,created_at DESC,seq LIMIT 60`)
+      .all(req.user.companyId,q,q,q);
+    res.json({results:results.map(r=>({...r,type:'virtual',details:labelDetails(r).join(' · '),name:r.label_id+' · '+r.name+(r.applied_at?' · наклеено':'')})),count:results.length});
+  });
+  installVirtualLabels(app,db,authMiddleware,requirePermission);
+  const gatewayStatus = process.env.TSD_INTERFACE === 'off' ? () => ({address:'', addresses:[], pin:'', issue:'network'}) : startWifi({
+    host: listenHost, port: PORT,
+    identityDir: process.env.TSD_DATA_DIR || (process.platform === 'linux' ? join(dataDir,'tsd') : undefined),
+  });
+  app.get(['/api/terminal/status','/api/warehouse/terminal-status'],authMiddleware,requirePermission('view_warehouse'),(req,res)=>{
+    res.set('Cache-Control','no-store');
+    const gateway=gatewayStatus();
+    try {
+    const rows = db.prepare(`SELECT login,kind,code,received_at,receipt::jsonb->>'status' AS status,COALESCE(receipt::jsonb->>'note',receipt::jsonb->>'error') AS note
       FROM terminal_log WHERE company_id=? AND (user_id=? OR ?=1)
       ORDER BY received_at DESC LIMIT 30`).all(req.user.companyId,req.user.sub,
         req.user.permissions.includes('manage_employees') ? 1 : 0);
-    res.set('Cache-Control','no-store').json({address:getAddress(),rows});
+    res.json({...gateway,rows});
+    } catch(e) {
+      console.error('ТСД журнал',e.code);
+      res.json({...gateway,rows:[],historyError:true});
+    }
   });
-  app.post('/api/terminal/sync',authMiddleware,requirePermission('view_warehouse'),(req,res)=>{
+  app.post('/api/terminal/sync',authMiddleware,requirePermission('view_warehouse'),async (req,res)=>{
     const {packets,owner}=req.body||{};
     if(!req.user.companyId || owner!==req.user.companyId+':'+req.user.sub) return res.status(403).json({error:'Сменился пользователь'});
     if(!Array.isArray(packets)||packets.length>16) return res.status(400).json({error:'Неверный пакет'});
-    try { res.json({acks:packets.map(packet=>syncPacket(db,product,req.user,packet))}); }
+    try {
+      const acks=[];
+      for(const packet of packets)acks.push(packet?.kind==='print_label'
+        ? await printPacket(db,req.user,packet) : syncPacket(db,product,req.user,packet));
+      res.json({acks});
+    }
     catch(e) {console.error('ТСД',e.message);res.status(503).json({error:'Повторите отправку'});}
   });
 }
@@ -4581,7 +4642,7 @@ if (postgres && process.env.HOST === '127.0.0.1' && process.env.TSD_INTERFACE &&
 // Optional signed Wi-Fi receiver for a single local warehouse. The standard
 // HTTP source and the tracking API keep their existing contracts.
 let signedUwb;
-if (process.env.HOST === '127.0.0.1') {
+if (listenHost === '127.0.0.1' || process.env.SCLAD_UWB_TAG_URL || process.env.SCLAD_UWB_SIGNED_TAG) {
   const source = process.env.SCLAD_UWB_TAG_URL;
   const signed = process.env.SCLAD_UWB_SIGNED_TAG;
   let ranges = (_req, res) => res.json({ state: 'unconfigured', frame: null });
@@ -6616,13 +6677,13 @@ app.post('/api/desktop/generate-key', (req, res) => {
 
 /** Сборка Vite: ../dist относительно server/src → корень репозитория smartspace-builder */
 /* Позволяет переопределить через STATIC_DIR (для десктоп-версии) */
-const staticDistDir = process.env.STATIC_DIR || join(__dirname, '..', '..', 'dist');
 const staticIndex = join(staticDistDir, 'index.html');
 if (existsSync(staticIndex)) {
   app.use((req,res,next)=>{
     if (/^\/(app|account|admin|api|employees|tasks|receiving|inventory|reset-password)(\/|$)/.test(req.path)) res.setHeader('X-Robots-Tag','noindex, nofollow');
     next();
   });
+  if (localWarehouse) app.get(['/pricing','/pricing/index.html','/app/pricing'], (_req,res)=>res.redirect('/app'));
   app.use(express.static(staticDistDir));
   app.use((req, res, next) => {
     if (req.method !== 'GET' && req.method !== 'HEAD') return next();
@@ -6631,7 +6692,6 @@ if (existsSync(staticIndex)) {
   });
 }
 
-const listenHost = process.env.HOST || (postgres ? '127.0.0.1' : '0.0.0.0');
 const httpServer = app.listen(PORT, listenHost, () => {
   console.log(`Сервер http://${listenHost}:${PORT}${existsSync(staticIndex) ? ' (+ статика из dist)' : ''}`);
 });

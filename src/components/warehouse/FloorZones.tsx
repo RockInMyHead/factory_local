@@ -207,20 +207,12 @@ function ZoneMesh({
   zone,
   interactive,
   onDelete,
-  onCreatePallet,
-  onCreateBox,
-  onCreateItem,
-  onCreateCoil,
   onSelect,
   onResize,
 }: {
   zone: FloorZone;
   interactive: boolean;
   onDelete: (id: string) => void;
-  onCreatePallet: (position: [number, number]) => void;
-  onCreateBox: (position: [number, number]) => void;
-  onCreateItem: (position: [number, number]) => void;
-  onCreateCoil: (position: [number, number]) => void;
   onSelect: (id: string, openInfo?: boolean) => void;
   onResize: (id: string, bounds: Partial<Pick<FloorZone, 'minX' | 'maxX' | 'minZ' | 'maxZ' | 'points' | 'parts'>>, saveUndo?: boolean) => void;
 }) {
@@ -350,25 +342,6 @@ function ZoneMesh({
       handleShelfContentClick(`zone:${zone.id}`, e.nativeEvent, () => onSelect(zone.id, false), 'чтобы изменить размер зоны — потяните точки по краям');
       return;
     }
-    if (zone.kind !== 'storage') {
-      toast.error(selectedTool === 'coil' ? 'Бублик можно поставить только в зоне хранения' : 'Товар на пол можно поставить только в зоне хранения');
-      return;
-    }
-    if (selectedTool === 'pallet') {
-      onCreatePallet([e.point.x, e.point.z]);
-      return;
-    }
-    if (selectedTool === 'box') {
-      onCreateBox([e.point.x, e.point.z]);
-      return;
-    }
-    if (selectedTool === 'item') {
-      onCreateItem([e.point.x, e.point.z]);
-      return;
-    }
-    if (selectedTool === 'coil') {
-      onCreateCoil([e.point.x, e.point.z]);
-    }
   };
 
   const handleResizePointerDown = (handle: ZoneResizeHandle) => (e: ThreeEvent<PointerEvent>) => {
@@ -496,7 +469,7 @@ function ZoneMesh({
           center
           transform={false}
           zIndexRange={[20, 0]}
-          style={{ pointerEvents: 'auto' }}
+          style={{ pointerEvents: interactive ? 'auto' : 'none' }}
         >
           <div
             className="inline-flex items-center gap-1.5 whitespace-nowrap border border-white/90 bg-white/95 text-center font-['Inter'] font-black text-slate-950 shadow-[0_16px_36px_rgba(15,23,42,0.18)] backdrop-blur-md"
@@ -575,48 +548,14 @@ export const FloorZones = () => {
   const activeFloorIndex = useWarehouseStore((s) => s.activeFloorIndex);
   const selectedTool = useWarehouseStore((s) => s.selectedTool);
   const removeFloorZone = useWarehouseStore((s) => s.removeFloorZone);
-  const addGroundPallet = useWarehouseStore((s) => s.addGroundPallet);
-  const addGroundBox = useWarehouseStore((s) => s.addGroundBox);
-  const addGroundItem = useWarehouseStore((s) => s.addGroundItem);
   const selectItem = useWarehouseStore((s) => s.selectItem);
   const resizeFloorZone = useWarehouseStore((s) => s.resizeFloorZone);
   const zoneDrawFirstCorner = useWarehouseStore((s) => s.zoneDrawFirstCorner);
   const zoneDrawCurrentPoint = useWarehouseStore((s) => s.zoneDrawCurrentPoint);
   const selectedZoneKind = useWarehouseStore((s) => s.selectedZoneKind);
   const canEditWarehouse = useCanEditWarehouse();
-  const interactive = selectedTool === 'select' || (canEditWarehouse && ['move', 'delete', 'zoneResize', 'pallet', 'box', 'item', 'coil'].includes(selectedTool));
-  const handleCreatePallet = (position: [number, number]) => {
-    const createdId = addGroundPallet(position);
-    if (createdId) {
-      toast.success('Палета поставлена в зоне хранения');
-    } else {
-      toast.error('Палету на пол можно поставить только в зоне хранения');
-    }
-  };
-  const handleCreateBox = (position: [number, number]) => {
-    const createdId = addGroundBox(position);
-    if (createdId) {
-      toast.success('Коробка поставлена в зоне хранения');
-    } else {
-      toast.error('Коробку на пол можно поставить только в зоне хранения');
-    }
-  };
-  const handleCreateItem = (position: [number, number]) => {
-    const createdId = addGroundItem(position, 'product');
-    if (createdId) {
-      toast.success('Товар поставлен в зоне хранения');
-    } else {
-      toast.error('Товар на пол можно поставить только в зоне хранения');
-    }
-  };
-  const handleCreateCoil = (position: [number, number]) => {
-    const createdId = addGroundItem(position, 'coil');
-    if (createdId) {
-      toast.success('Бублик поставлен в зоне хранения');
-    } else {
-      toast.error('Бублик можно поставить только в зоне хранения');
-    }
-  };
+  // WarehouseFloor handles placement on both the bare floor and the coloured zones.
+  const interactive = selectedTool === 'select' || (canEditWarehouse && ['move', 'delete', 'zoneResize'].includes(selectedTool));
   const preview =
     selectedTool === 'zone' && canEditWarehouse && zoneDrawFirstCorner && zoneDrawCurrentPoint
       ? {
@@ -641,10 +580,6 @@ export const FloorZones = () => {
           zone={zone}
           interactive={interactive}
           onDelete={removeFloorZone}
-          onCreatePallet={handleCreatePallet}
-          onCreateBox={handleCreateBox}
-          onCreateItem={handleCreateItem}
-          onCreateCoil={handleCreateCoil}
           onSelect={(id, openInfo) => selectItem(id, 'zone', openInfo)}
           onResize={resizeFloorZone}
         />

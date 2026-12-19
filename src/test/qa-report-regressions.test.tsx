@@ -1,4 +1,6 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { useConfirmedLabels } from '@/store/warehouseLabels';
+import { useWarehouseSaveStatus } from '@/store/warehouseSaveStatus';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useWarehouseStore, MAX_ITEMS_PER_LAYER, MAX_LAYERS_PER_PALLET, type WarehouseItem } from '@/store/warehouseStore';
@@ -42,14 +44,19 @@ describe('QA report regressions', () => {
     expect(unpackBox('source')).toBe(true);
     expect(useWarehouseStore.getState().boxes.map(row => row.id)).toEqual(['target']);
     expect(useWarehouseStore.getState().items).toEqual([expect.objectContaining({ id: 'stock', quantity: 10, boxId: null, groundPosition: null })]);
+    expect(useWarehouseStore.getState().items[0].pendingPlacement).toEqual([2, 2]);
     expect(moveItemToBox('stock', 'target')).toBe(true);
+    expect(useWarehouseStore.getState().items[0].pendingPlacement).toBeNull();
+    useWarehouseStore.setState({ boxes: [box, { ...box, id: 'target' }], items: [item] });
+    expect(unpackBox('source', 'target')).toBe(true);
+    expect(useWarehouseStore.getState().items[0].pendingPlacement).toBeNull();
     expect(useWarehouseStore.getState().items).toEqual([expect.objectContaining({ id: 'stock', quantity: 10, boxId: 'target' })]);
   });
 
   it('adds one named item inside a floor pallet through the actual dialog', () => {
     useWarehouseStore.getState().openAddItemDialog('qa-floor');
     render(<MemoryRouter><AddItemQrDialog /></MemoryRouter>);
-    fireEvent.click(screen.getByRole('button', { name: 'Вручную' }));
+    expect(screen.queryByRole('button', { name: 'Из 1С' })).not.toBeInTheDocument();
     fireEvent.change(screen.getByLabelText('Название товара'), { target: { value: 'Резистор' } });
     fireEvent.change(screen.getByLabelText('Количество'), { target: { value: '1' } });
     fireEvent.click(screen.getByRole('button', { name: 'Добавить товар' }));
@@ -65,6 +72,26 @@ describe('QA report regressions', () => {
     expect(useWarehouseStore.getState().itemInfoOpen).toBe(false);
   });
 
+  it('opens pallet items and only deletes them after confirmation', () => {
+    const store = useWarehouseStore.getState();
+    const id = store.addItem('qa-floor', 'Тест на палете', '');
+    store.selectItem('qa-floor','pallet',true);
+    render(<MemoryRouter><InfoPanel /></MemoryRouter>);
+    fireEvent.click(screen.getByRole('button',{name:'Добавить коробку'}));
+    expect(useWarehouseStore.getState().boxes[0].parentPalletId).toBe('qa-floor');
+    const confirm = vi.spyOn(window,'confirm').mockReturnValue(false);
+    try {
+      fireEvent.click(screen.getByRole('button',{name:'Удалить товар Тест на палете'}));
+      expect(useWarehouseStore.getState().items).toHaveLength(1);
+      fireEvent.click(screen.getByRole('button',{name:'Открыть товар Тест на палете'}));
+      expect(useWarehouseStore.getState().selectedItemId).toBe(id);
+      act(() => store.selectItem('qa-floor','pallet',true));
+      confirm.mockReturnValue(true);
+      fireEvent.click(screen.getByRole('button',{name:'Удалить товар Тест на палете'}));
+      expect(useWarehouseStore.getState().items).toHaveLength(0);
+    } finally { confirm.mockRestore(); }
+  });
+
   it('opens the pallet card by clicking its name inside a shelf level', () => {
     const store = useWarehouseStore.getState();
     store.addShelf([0, 0, 0]);
@@ -72,7 +99,7 @@ describe('QA report regressions', () => {
     store.addPallet(shelf.id, 0);
     const pallet = useWarehouseStore.getState().pallets.find((row) => row.shelfId === shelf.id)!;
     store.selectItem(`shelf-level:${shelf.id}:0`, 'shelfLevel', true);
-    render(<MemoryRouter><QRActionModal /></MemoryRouter>);
+    render(<MemoryRouter><InfoPanel /><QRActionModal /></MemoryRouter>);
     fireEvent.click(screen.getByText('Что внутри · 1'));
     fireEvent.click(screen.getByRole('button', { name: `Открыть карточку: ${pallet.name}` }));
     expect(useWarehouseStore.getState()).toMatchObject({
@@ -80,7 +107,7 @@ describe('QA report regressions', () => {
       selectedObjectType: 'pallet',
       itemInfoOpen: true,
     });
-    expect(screen.getByRole('heading', { name: /^Палета и QR/ })).toBeInTheDocument();
+    expect(screen.getByLabelText(/^QR-код палеты Палета /)).toBeInTheDocument();
   });
 
   it('offers the selected label template and constructor directly on the shelf card', () => {
@@ -102,7 +129,61 @@ describe('QA report regressions', () => {
     }
   });
 
-  it('removes empty shelf levels immediately and confirms deletion of occupied levels', () => {
+  it('opens shelf addresses and pallets from the front view and preserves physical tier numbers', () => {
+    const store = useWarehouseStore.getState();
+    store.addShelf([0, 0, 0]);
+    const shelf = useWarehouseStore.getState().shelves[0];
+    store.addPallet(shelf.id, 0);
+    const pallet = useWarehouseStore.getState().pallets.find(p => p.shelfId === shelf.id)!;
+    store.removeShelfLevel(shelf.id, 1, true);
+    store.setShelfLevelSlotGrid(shelf.id, 2, 2, 2);
+    store.selectShelf(shelf.id);
+    const {container} = render(<MemoryRouter><InfoPanel /></MemoryRouter>);
+    const button = (name: string) => screen.getByRole('button', { name });
+    expect(screen.queryByRole('button', { name: 'Полка 2' })).toBeNull();
+    expect(container.querySelector('.shelf-preview__bare-pallet')).not.toBeNull();
+    act(() => { store.addItem(pallet.id, 'Болт', ''); });
+    expect(container.querySelector('.shelf-preview__loaded-pallet')).not.toBeNull();
+    fireEvent.click(button('Скрыть вид спереди'));
+    expect(screen.queryByText('Вид спереди')).toBeNull();
+    fireEvent.click(button('Открыть вид спереди'));
+    fireEvent.click(button('Полка 3'));
+    expect(useWarehouseStore.getState()).toMatchObject({
+      selectedItemId: 'shelf-level:' + shelf.id + ':2', selectedObjectType: 'shelfLevel', itemInfoOpen: true,
+    });
+    fireEvent.click(button('Полка 3, ячейка 4'));
+    expect(button('Полка 3, ячейка 4')).toHaveAttribute('aria-pressed','true');
+    expect(useWarehouseStore.getState()).toMatchObject({
+      selectedItemId: 'shelf-slot:' + shelf.id + ':2:3', selectedObjectType: 'shelfSlot', itemInfoOpen: true,
+    });
+    fireEvent.click(container.querySelector('.shelf-preview__pallet-button')!);
+    expect(useWarehouseStore.getState()).toMatchObject({selectedObjectType:'pallet', selectedItemId:pallet.id});
+    expect(screen.queryByText('Вид спереди')).toBeNull();
+  });
+
+  it('shows shelf labels only once the warehouse has confirmed a saved label', () => {
+    const store = useWarehouseStore.getState();
+    store.addShelf([0, 0, 0]);
+    const { id } = useWarehouseStore.getState().shelves[0];
+    store.selectShelf(id);
+    const prev = useWarehouseSaveStatus.getState();
+    const labels = useConfirmedLabels.getState();
+    try {
+      useWarehouseSaveStatus.setState({dirty:false});
+      useConfirmedLabels.setState({shelves:[]});
+      render(<MemoryRouter><InfoPanel companyId={22} /></MemoryRouter>);
+      expect(screen.getByText('Этикетка появится после сохранения склада.')).toBeVisible();
+      expect(screen.queryByRole('button', { name: 'Печать' })).toBeNull();
+      act(() => { useConfirmedLabels.setState({shelves:[{id, labelId:'aa-bb'}]}); });
+      expect(screen.getByRole('button', { name: 'Печать' })).toBeVisible();
+      act(() => { useWarehouseSaveStatus.setState({dirty:true}); });
+      expect(screen.queryByRole('button', { name: 'Печать' })).toBeNull();
+    } finally {
+      act(() => { useWarehouseSaveStatus.setState(prev); useConfirmedLabels.setState(labels); });
+    }
+  });
+
+  it('restores empty tiers at the original address and refuses to delete occupied tiers', () => {
     const store = useWarehouseStore.getState();
     store.addShelf([0, 0, 0]);
     const shelf = useWarehouseStore.getState().shelves[0];
@@ -120,18 +201,15 @@ describe('QA report regressions', () => {
       fireEvent.click(screen.getByRole('tab', { name: 'Ярусы' }));
       fireEvent.click(screen.getByRole('button', { name: 'Удалить ярус 2' }));
       expect(confirm).not.toHaveBeenCalled();
-      expect(useWarehouseStore.getState().shelves[0]).toMatchObject({ beamTiers: 3, levelHeights: [1.8, 2.5, 1.8] });
-      expect(useWarehouseStore.getState().pallets).toContainEqual(expect.objectContaining({ shelfId: shelf.id, shelfLevel: 1 }));
-
+      expect(useWarehouseStore.getState().shelves[0]).toMatchObject({ beamTiers: 4, removedLevels: [1], levelHeights: [1.8, 1.8, 2.5, 1.8] });
+      expect(useWarehouseStore.getState().pallets).toContainEqual(expect.objectContaining({ shelfId: shelf.id, shelfLevel: 2 }));
       fireEvent.click(screen.getByRole('button', { name: 'Удалить ярус 1' }));
-      expect(confirm).toHaveBeenCalledWith(expect.stringContaining('палеты (1), коробки (0) и товары (1)'));
+      expect(confirm).not.toHaveBeenCalled();
       expect(useWarehouseStore.getState().items).toHaveLength(1);
-      confirm.mockReturnValue(true);
-      fireEvent.click(screen.getByRole('button', { name: 'Удалить ярус 1' }));
-      const after = useWarehouseStore.getState();
-      expect(after.items).toHaveLength(0);
-      expect(after.shelves[0]).toMatchObject({ beamTiers: 2, levelHeights: [2.5, 1.8] });
-      expect(after.pallets).toContainEqual(expect.objectContaining({ shelfId: shelf.id, shelfLevel: 0 }));
+      expect(useWarehouseStore.getState().addBox(shelf.id, 1)).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'Восстановить ярус 2' }));
+      expect(useWarehouseStore.getState().shelves[0]).toMatchObject({ removedLevels: [], levelHeights: [1.8, 1.8, 2.5, 1.8] });
+      expect(useWarehouseStore.getState().pallets.filter(p => p.shelfId === shelf.id)).toHaveLength(2);
     } finally {
       confirm.mockRestore();
     }
@@ -144,7 +222,8 @@ describe('QA report regressions', () => {
     store.selectItem(`shelf-slot:${shelf.id}:0:0`, 'shelfSlot', true);
     render(<MemoryRouter><QRActionModal /></MemoryRouter>);
 
-    expect(screen.getByRole('heading', { name: /Полка 1.*Ячейка 1/ })).toBeVisible();
+    expect(screen.getByRole('heading', { name: 'Ячейка 1' })).toBeVisible();
+    expect(screen.getByText('Полка 1')).toBeVisible();
     expect(screen.getByRole('button', { name: 'Добавить товар сюда' })).toBeVisible();
     expect(screen.getByRole('button', { name: 'Печать' })).toBeVisible();
     expect(screen.getByRole('link', { name: 'Добавить шаблон' })).toHaveAttribute('href', '/constructor');
@@ -169,8 +248,8 @@ describe('QA report regressions', () => {
     useWarehouseStore.getState().selectItem('qa-item', 'item', true);
     render(<MemoryRouter><QRActionModal /></MemoryRouter>);
     expect(screen.getByRole('heading', { name: /Гайка М8/ })).toBeInTheDocument();
-    expect(screen.getByText(/Расположение:/).parentElement).toHaveTextContent('Пол: 2.0, 3.0');
-    expect(screen.getByText(/Добавлен:/)).toBeInTheDocument();
+    expect(screen.getByText('Пол: 2.0, 3.0')).toBeVisible();
+    expect(screen.getByText('Дата добавления').nextElementSibling).toHaveTextContent(/2026/);
     expect(screen.getByRole('button', { name: 'История товара' })).toBeInTheDocument();
   });
 

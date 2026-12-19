@@ -1,0 +1,10 @@
+Package: openfactory-sklad
+Version: 1.0.14
+Architecture: amd64
+Maintainer: Open Factory <support@openfactory.local>
+Section: office
+Priority: optional
+Installed-Size: @SIZE@
+Depends: cups-client, postgresql (>= 14), openssl, libc6 (>= 2.35), libstdc++6, libgtk-3-0 | libgtk-3-0t64, libnss3, libasound2 | libasound2t64, libgbm1, libxss1, libxtst6, libx11-xcb1, libdrm2, libxkbcommon0, libxshmfence1, libnotify4, libcurl4 | libcurl4t64
+Description: Open Factory local warehouse desktop with PostgreSQL
+ Local inventory, warehouse plans, QR codes and tracking.

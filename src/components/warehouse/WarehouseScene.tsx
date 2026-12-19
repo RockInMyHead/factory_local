@@ -1,3 +1,4 @@
+import { PendingWarehouseItems } from './PendingWarehouseItems';
 import { Canvas } from '@react-three/fiber';
 import { AdaptiveSceneResolution } from './AdaptiveSceneResolution';
 import { CursorPaste } from './CursorPaste';
@@ -261,7 +262,7 @@ export const WarehouseScene = ({ shadowsEnabled = false }: WarehouseSceneProps) 
     if (item.shelfId) return visibleShelfIds.has(item.shelfId) && inActiveScope(item);
     return Boolean(item.groundPosition) && inActiveScope(item);
   });
-  const groundBoxes = visibleBoxes.filter((box) => !box.shelfId && box.groundPosition);
+  const groundBoxes = visibleBoxes.filter((box) => !box.parentPalletId && !box.shelfId && box.groundPosition);
   const groundPallets = visiblePallets.filter((pallet) => !pallet.shelfId && pallet.groundPosition);
   const groundItems = visibleItems.filter((item) => !item.palletId && !item.boxId && !item.shelfId && item.groundPosition);
   const activeSceneObjects = sceneObjects.filter((object) => object.roomId === activeRoomId && object.floorIndex === activeFloorIndex);
@@ -396,6 +397,7 @@ export const WarehouseScene = ({ shadowsEnabled = false }: WarehouseSceneProps) 
       </Canvas>
       <ShelfDoubleClickHint />
       <WarehouseCopyControls />
+      <PendingWarehouseItems />
       <div className="plan-zoom absolute bottom-4 right-4 z-10" aria-label="Масштаб 3D-сцены">
         <button type="button" className="plan-icon-button" title="Уменьшить масштаб" aria-label="Уменьшить масштаб" onClick={() => { setZoomPercent(v => Math.max(50, v - 10)); window.dispatchEvent(new CustomEvent('warehouse-camera-zoom', { detail: { factor: 1 / 1.1 } })); }}><Minus size={17} /></button>
         <button type="button" className="plan-zoom-value" title="Показать весь план" onClick={() => { setZoomPercent(100); window.dispatchEvent(new Event('warehouse-camera-fit')); }}>{zoomPercent}%</button>

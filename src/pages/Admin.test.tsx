@@ -11,7 +11,6 @@ vi.mock('@/store/authStore', async (importOriginal) => {
 const panels = [
   ['maintenance', 'Технические работы'],
   ['ai', 'Отдельные ключи для LLM и OCR'],
-  ['promo-codes', 'Бесплатное использование при регистрации'],
   ['proposal-requests', 'Заявки на персональное предложение'],
   ['support', 'Поддержка складов'],
   ['warehouses', 'Состояние пространств'],
@@ -40,6 +39,11 @@ describe('Admin section isolation', () => {
     expect(screen.getByRole('heading', { name: 'Обзор', level: 1 })).toBeInTheDocument();
     expect(screen.getByRole('link', { name: /ИИ и OCR Открыть раздел/ })).toHaveAttribute('href', '/admin/ai');
     expect(screen.queryByRole('heading', { name: 'Отдельные ключи для LLM и OCR', level: 3 })).not.toBeInTheDocument();
+  });
+  it('keeps subscriptions and promo codes out of the local dashboard', () => {
+    show('overview');
+    expect(screen.queryByRole('link', { name: 'Промокоды' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'Подписки' })).not.toBeInTheDocument();
   });
   it('user creation opens on the users page', () => {
     show('overview');

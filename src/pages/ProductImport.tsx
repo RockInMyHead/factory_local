@@ -1,3 +1,4 @@
+import { localWarehouse } from '@/lib/localWarehouse';
 import { WarehouseHeader } from '@/components/warehouse/WarehouseHeader';
 import { FileSpreadsheet, UploadCloud, Download, ArrowUpRight, PlugZap } from "lucide-react";
 import { SiteFooter } from "@/components/home/SiteChrome";
@@ -115,7 +116,7 @@ export default function ProductImport() {
       <ol className="import-page__steps" aria-label="Этапы импорта">
         {['Выберите файл', 'Проверьте колонки', 'Добавьте товары'].map((step, i) => <li key={step} className={(completed ? 2 : rows.length ? 1 : 0) === i ? 'active' : ''}><span>{i + 1}</span>{step}</li>)}
       </ol>
-      {status?.importRemaining != null && <p className="import-page__limit">В пробном периоде доступен импорт ещё {status.importRemaining} товаров. Общий лимит — 100.</p>}
+      {!localWarehouse && status?.importRemaining != null && <p className="import-page__limit">В пробном периоде доступен импорт ещё {status.importRemaining} товаров. Общий лимит — 100.</p>}
       <section className="import-page__upload-section"><div className="import-page__instructions"><span className="import-page__icon"><FileSpreadsheet size={26} aria-hidden="true" /></span><h2>Подготовьте таблицу</h2><p>Одна строка — одна позиция товара с указанным количеством. Первая строка содержит названия колонок.</p><p>Скачайте шаблон и заполните его своими товарами.</p>
       <div className="flex flex-wrap gap-4 my-4">
         <Button
@@ -274,7 +275,7 @@ export default function ProductImport() {
           </Button></div></section>
         </>
       )}
-      <section className="import-page__onec"><span className="import-page__icon"><PlugZap size={24} aria-hidden="true" /></span><div>
+      {!localWarehouse && <section className="import-page__onec"><span className="import-page__icon"><PlugZap size={24} aria-hidden="true" /></span><div>
         <h2>Подключить 1С</h2>
         <p>
           Товары в 1С? Подключите 1С, и номенклатура с остатками подтянутся сами
@@ -283,7 +284,7 @@ export default function ProductImport() {
           Сейчас читаем номенклатуру и остатки, двусторонний обмен в разработке
         </p>
         </div><Link to="/app/pricing?request=1c">Подключить 1С <ArrowUpRight size={17} aria-hidden="true" /></Link>
-      </section>
+      </section>}
     </main><SiteFooter /></div>
   );
 }

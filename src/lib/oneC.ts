@@ -117,13 +117,17 @@ export function normalizeOneCCode(code?: string | null): string {
 }
 
 export function findOneCProduct(products: Record<string, OneCProduct>, id: string): OneCProduct | null {
+  return matchOneCProduct(products, id).product;
+}
+
+export function matchOneCProduct(products: Record<string, OneCProduct>, id: string) {
   const cleanId = String(id || '').trim();
-  if (!cleanId) return null;
-  if (products[cleanId]) return products[cleanId];
+  if (!cleanId) return { product: null, ambiguous: false };
+  if (Object.prototype.hasOwnProperty.call(products, cleanId)) return { product: products[cleanId], ambiguous: false };
   const normalizedId = normalizeOneCId(cleanId);
   const entries = Object.entries(products);
   const exactId = entries.find(([key, product]) => normalizeOneCId(key) === normalizedId || normalizeOneCId(product.id) === normalizedId);
-  if (exactId) return exactId[1];
+  if (exactId) return { product: exactId[1], ambiguous: false };
 
   const exactCodes = new Map<string, OneCProduct>();
   const normalizedCodes = new Map<string, OneCProduct>();
@@ -136,5 +140,5 @@ export function findOneCProduct(products: Record<string, OneCProduct>, id: strin
     }
   }
   const matches = exactCodes.size ? exactCodes : normalizedCodes;
-  return matches.size === 1 ? matches.values().next().value ?? null : null;
+  return { product: matches.size === 1 ? matches.values().next().value ?? null : null, ambiguous: matches.size > 1 };
 }

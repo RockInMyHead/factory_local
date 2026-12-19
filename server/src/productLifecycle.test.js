@@ -262,3 +262,34 @@ test("HTTP onboarding and consent persist; unknown events rejected; requests sto
   const events = f.db.prepare("SELECT properties FROM product_events").all();
   assert.ok(events.every((e) => !e.properties.includes("@")));
 });
+
+test("template revisions prevent lost edits and isolate users and companies", async t => {
+  const f = fixture();
+  initProductSchema(f.db);
+  const app = express();
+  app.use(express.json());
+  installProductRoutes(app, {
+    db: f.db, product: f.product,
+    authMiddleware(req, res, next) { req.user = f.user; next(); },
+    adminOnly(req, res, next) { next(); },
+  });
+  const server = app.listen(0, "127.0.0.1");
+  await new Promise(resolve => server.once("listening", resolve));
+  t.after(() => { server.close(); f.db.close(); });
+  const url = `http://127.0.0.1:${server.address().port}/api/product/print-templates`;
+  const save = revision => fetch(url, {
+    method: "PUT", headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({accountKey: "1:1", revision, selectedId: "one",
+      templates: [{id:"one", name:"Коробка", paperWidthMm:60, paperHeightMm:30, elements:[]}]}),
+  });
+  assert.equal((await save(0)).status, 200);
+  assert.equal((await save(0)).status, 409);
+  assert.equal((await save(1)).status, 200);
+  assert.equal((await (await fetch(url)).json()).templates[0].name, "Коробка");
+  f.user.companyId = 2;
+  assert.equal((await save(2)).status, 403);
+  assert.deepEqual((await (await fetch(url)).json()).templates, []);
+  f.user.companyId = 1;
+  f.user.sub = 2;
+  assert.deepEqual((await (await fetch(url)).json()).templates, []);
+});

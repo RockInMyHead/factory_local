@@ -5,6 +5,9 @@ import {
   printLocalPrinterImage,
   printRawNetworkTspl,
 } from '@/lib/localPrinter';
+import { quickPrint, resizeForPrint } from './quickPrint';
+import { localWarehouse } from './localWarehouse';
+import { useAuthStore } from '@/store/authStore';
 import JsBarcode from 'jsbarcode';
 
 export type BarcodeLabel = {
@@ -18,6 +21,12 @@ export async function printBarcodeLabels(labels: BarcodeLabel[]): Promise<'raw' 
   const normalized = labels.filter((label) => label.value.trim()).slice(0, 100);
   if (!normalized.length) throw new Error('Выберите хотя бы один штрихкод');
 
+  if(localWarehouse){
+    if(await quickPrint({token:useAuthStore.getState().token,count:normalized.length,
+      image:i=>resizeForPrint(renderBarcodeLabelPng(normalized[i]))}))return 'local';
+    openBrowserPrint(normalized);
+    return 'browser';
+  }
   const rawIp = window.localStorage.getItem(RAW_PRINTER_IP_STORAGE_KEY)?.trim();
   if (rawIp) {
     const port = Number(window.localStorage.getItem(RAW_PRINTER_PORT_STORAGE_KEY) || 9100);
