@@ -331,6 +331,44 @@ export interface Warehouse2DPlan {
   depth: number;
   elements: Warehouse2DPlanElement[];
   updatedAt: string;
+  uwbSurvey?: {
+    version: 1;
+    mode?: 'xz' | 'xyz';
+    tagId: number;
+    centerX: number;
+    centerZ: number;
+    tagHeight: number;
+    anchors: { id: number; x: number; z: number; height: number }[];
+  };
+}
+
+// Ignore malformed survey metadata without losing the underlying drawing.
+function normalizeUwbSurvey(raw: Warehouse2DPlan['uwbSurvey']): Warehouse2DPlan['uwbSurvey'] {
+  const coordinate = (n: number) => Number.isFinite(n) && Math.abs(n) <= 10000;
+  const height = (n: number) => Number.isFinite(n) && n >= 0 && n <= 100;
+  if (!raw || raw.version !== 1 || !Number.isInteger(raw.tagId) || raw.tagId < 0 || raw.tagId > 255 ||
+      (raw.mode !== undefined && raw.mode !== 'xz' && raw.mode !== 'xyz') ||
+      !coordinate(raw.centerX) || !coordinate(raw.centerZ) || !height(raw.tagHeight) ||
+      !Array.isArray(raw.anchors) || raw.anchors.length > 45) return;
+  const ids = new Set<number>();
+  const anchors: typeof raw.anchors = [];
+  for (const a of raw.anchors) {
+    if (!a || !Number.isInteger(a.id) || a.id < 0 || a.id > 44 || ids.has(a.id) ||
+        !coordinate(a.x) || !coordinate(a.z) || (!height(a.height) && !(raw.mode === 'xyz' && a.height === null))) return;
+    ids.add(a.id);
+    anchors.push({ id: a.id, x: a.x, z: a.z, height: a.height });
+  }
+  return { version: 1, ...(raw.mode ? {mode:raw.mode} : {}), tagId: raw.tagId, centerX: raw.centerX, centerZ: raw.centerZ, tagHeight: raw.tagHeight, anchors };
+}
+
+function surveyForPlanEdit(plans: Record<string, Warehouse2DPlan>, plan: Warehouse2DPlan, roomId: string, floorIndex: number) {
+  // The editor rebuilds only the drawing fields on save and on 3D conversion.
+  // Never pick a survey from the active room or from a copied floor.
+  const existing = plans[`${roomId}:${floorIndex}`];
+  const previous = existing?.roomId === roomId && existing.floorIndex === floorIndex ? existing.uwbSurvey : undefined;
+  if (!plan.uwbSurvey || plan.roomId !== roomId || plan.floorIndex !== floorIndex ||
+      Object.values(plans).some(other => other !== existing && other.uwbSurvey === plan.uwbSurvey)) return previous;
+  return normalizeUwbSurvey(plan.uwbSurvey) ?? previous;
 }
 
 export const DEFAULT_WALL_SIZE = { sizeW: 3.4, sizeD: 0.22, sizeH: 2.1 };
@@ -1838,9 +1876,11 @@ export const useWarehouseStore = create<WarehouseState>((set, get) => ({
     set((state) => {
       const roomId = plan.roomId || state.activeRoomId || DEFAULT_ROOM.id;
       const floorIndex = Math.max(0, Math.floor(Number(plan.floorIndex) || 0));
+      const uwbSurvey = surveyForPlanEdit(state.warehouse2DPlans, plan, roomId, floorIndex);
       const safePlan: Warehouse2DPlan = {
         roomId,
         floorIndex,
+        ...(uwbSurvey && { uwbSurvey }),
         width: clamp(Number(plan.width) || DEFAULT_FLOOR_PLAN.width, MIN_FLOOR_SIZE_M, MAX_FLOOR_SIZE_M),
         depth: clamp(Number(plan.depth) || DEFAULT_FLOOR_PLAN.depth, MIN_FLOOR_SIZE_M, MAX_FLOOR_SIZE_M),
         elements: Array.isArray(plan.elements)
@@ -1923,6 +1963,8 @@ export const useWarehouseStore = create<WarehouseState>((set, get) => ({
     set((state) => {
       const room = state.rooms.find((candidate) => candidate.id === roomId) ?? state.rooms[0] ?? DEFAULT_ROOM;
       const floorIndex = clamp(Math.max(0, Math.floor(Number(plan.floorIndex) || 0)), 0, Math.max(0, room.floors - 1));
+      const { uwbSurvey: _survey, ...drawing } = plan;
+      const uwbSurvey = surveyForPlanEdit(state.warehouse2DPlans, plan, room.id, floorIndex);
       const floorPlan = getPlanFootprintFloorPlan(plan, getRoomFloorPlan(room, state.floorPlan));
       const scoped = { roomId: room.id, floorIndex };
       const baseY = floorIndex * 3.2;
@@ -2183,7 +2225,8 @@ export const useWarehouseStore = create<WarehouseState>((set, get) => ({
         warehouse2DPlans: {
           ...state.warehouse2DPlans,
           [`${room.id}:${floorIndex}`]: {
-            ...plan,
+            ...drawing,
+            ...(uwbSurvey && { uwbSurvey }),
             roomId: room.id,
             floorIndex,
             width: floorPlan.width,
@@ -5474,11 +5517,14 @@ export const useWarehouseStore = create<WarehouseState>((set, get) => ({
                   const rawPlan = plan as Warehouse2DPlan;
                   const planRoom = rooms.find((room) => room.id === rawPlan.roomId) ?? activeRoom;
                   const planFloor = clamp(Math.floor(Number(rawPlan.floorIndex) || 0), 0, planRoom.floors - 1);
+                  const uwbSurvey = key === `${planRoom.id}:${planFloor}` && rawPlan.roomId === planRoom.id && rawPlan.floorIndex === planFloor
+                    ? normalizeUwbSurvey(rawPlan.uwbSurvey) : undefined;
                   return [
                     `${planRoom.id}:${planFloor}`,
                     {
                       roomId: planRoom.id,
                       floorIndex: planFloor,
+                      ...(uwbSurvey && { uwbSurvey }),
                       width: clamp(Number(rawPlan.width) || getRoomFloorPlan(planRoom, legacyFloorPlan).width, MIN_FLOOR_SIZE_M, MAX_FLOOR_SIZE_M),
                       depth: clamp(Number(rawPlan.depth) || getRoomFloorPlan(planRoom, legacyFloorPlan).depth, MIN_FLOOR_SIZE_M, MAX_FLOOR_SIZE_M),
                       elements: Array.isArray(rawPlan.elements)

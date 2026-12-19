@@ -15,10 +15,24 @@ describe('UWB protocol and freshness',()=>{
   it('counts radio age, cached bridge age and elapsed browser time together',()=>{
     const sample={frame:{...frame(),received_at:100},receivedAt:102000};
     expect(freshRanges(sample,102000)).toHaveLength(4);
+    expect(freshRanges(sample,102000,1500)).toEqual([]);
+    expect(freshRanges({...sample,receivedAt:101000},101485,1500)).toHaveLength(4);
+    expect(freshRanges({...sample,receivedAt:101000},101500,1500)).toEqual([]);
     expect(freshRanges(sample,103000)).toEqual([]);
     expect(freshRanges({frame:{...frame(),connected:false},receivedAt:1000},1000)).toEqual([]);
     expect(freshRanges({frame:{...frame(),wifi_connected:false},receivedAt:1000},1000)).toEqual([]);
     expect(freshRanges({frame:frame(),receivedAt:1000},4000)).toEqual([]);
+  });
+  it('passes radio metrics without rescaling and tolerates old frames and missing diagnostics',()=>{
+    const [range]=distances(3,4);
+    const radio={rx:-70.5,fp:-93.2,q:50.4};
+    const parse=(fields:object)=>parseFrame({tag_id:15,wifi_connected:true,ranges:[{...range,...fields}]}).ranges[0];
+    expect(parse(radio)).toEqual({...range,...radio});
+    expect(parse({})).toEqual(range);
+    expect(parse({rx:NaN,fp:-Infinity,q:'50'})).toEqual(range);
+    expect(parse({rx:0,fp:0,q:0})).toEqual(range);
+    expect(parse({rx:-200.1,fp:1,q:10000.1})).toEqual(range);
+    expect(parse({...radio,q:-1})).toEqual({...range,rx:radio.rx,fp:radio.fp});
   });
 });
 describe('range positioning',()=>{

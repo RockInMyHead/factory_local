@@ -1,3 +1,97 @@
+.uwb-mode {
+  display:flex;
+  gap:3px;
+  margin:4px 0 12px;
+  padding:3px;
+  border-radius:9px;
+  background:#edf2f8;
+}
+.uwb-mode button {
+  flex:1;
+  border-radius:7px;
+  font-size:12px;
+  font-weight:600;
+  color:#4c6580;
+  padding:8px 4px;
+}
+.uwb-mode button[aria-pressed=true] {
+  background:white;
+  box-shadow:0 1px 3px #29466c24;
+  color:#1156a3;
+}
+.uwb-spatial-help,.uwb-geometry-warning,.uwb-space-status {
+  font-size:12px;
+  line-height:1.55;
+  color:#486785;
+  margin:8px 0 14px;
+}
+.uwb-geometry-warning {
+  padding:9px 11px;
+  background:#fff4df;
+  border-left:3px solid #d48719;
+  color:#835007;
+}
+.uwb-space-status { margin:10px 16px }
+.uwb-map[hidden] {display:none}
+.uwb-save-survey {
+  display:flex;
+  align-items:end;
+  flex-wrap:wrap;
+  gap:8px;
+  margin:15px 0 8px;
+}
+.uwb-save-survey label { width:68px }
+.uwb-save-survey .uwb-button { flex:1 }
+.uwb-moving-tag {
+  pointer-events: none;
+  transition: transform 280ms linear;
+}
+@media (prefers-reduced-motion: reduce) {
+  .uwb-moving-tag { transition: none }
+}
+.uwb-survey-title,.uwb-survey-position,.uwb-survey-source {
+  display:flex;
+  align-items:center;
+  flex-wrap:wrap;
+  gap:12px;
+}
+.uwb-survey-position {
+  color:#405f82;
+  font-variant-numeric:tabular-nums;
+  font-size:14px;
+}
+.uwb-survey-position span:not(:last-child) { min-width:74px }
+.uwb-survey-position b { color:#103e63 }
+.uwb-survey-position span:last-child {
+  border-radius:7px;
+  font-size:12px;
+  font-weight:600;
+  padding:4px 8px;
+  color:#006853;
+  background:#e2f5ee;
+}
+.uwb-survey-source {
+  color:#4f6b8d;
+  font-size:12px;
+  margin:0 0 12px;
+  gap:6px;
+}
+.uwb-survey-source button { color:#1f61ac;text-decoration:underline }
+.uwb-survey .uwb-map-bottom { flex-wrap:wrap; gap:8px }
+.uwb-clear-trail { color:#215f9c; font-weight:600 }
+.uwb-clear-trail:hover { text-decoration:underline }
+.uwb-survey .uwb-map {height:clamp(460px,calc(100dvh - 337px),1000px)}
+.uwb-survey .uwb-stage {grid-row:1;grid-column:2}
+.uwb-survey .uwb-rail {grid-row:1;grid-column:1}
+@media(max-width:750px) {
+  .uwb-survey .uwb-stage {grid-row:1;grid-column:1}
+  .uwb-survey .uwb-rail {grid-row:2;grid-column:1}
+  .uwb-survey .uwb-map {height:clamp(380px,58dvh,620px)}
+  .uwb-survey .uwb-map-top {align-items:flex-start}
+  .uwb-survey-position,.uwb-survey-title {gap:5px}
+  .uwb-survey-position:not([data-held]) span:last-child,
+  .uwb-survey-position[data-held] span:not(:last-child),.uwb-survey .uwb-map-hint {display:none}
+}
 .uwb-page {
   background:linear-gradient(180deg,#e2ecf9ad,#eef3f8 470px),url('../assets/home-hero-warehouse.webp') center 40% / cover fixed;
   color:#263e66;

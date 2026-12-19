@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Контур · UWB</title>
+  <link rel="icon" href="/mark.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<header>
+  <div class="brand"><img src="/mark.svg" alt="" width="34" height="34"><b>Контур</b><span>UWB</span></div>
+  <nav class="tabs" aria-label="Источник данных">
+    <button id="now" class="selected"><i data-icon="radio"></i>Эфир</button>
+    <button id="record"><i data-icon="history"></i>Запись теста</button>
+  </nav>
+  <div class="tools">
+    <span class="link" id="link">Поиск тэга</span>
+    <button class="icon" id="control" title="Остановить чтение и освободить COM-порт" aria-label="Управление портом"><i data-icon="pause"></i></button>
+    <button class="icon" id="options" aria-label="Меню" title="Выгрузка и управление"><i data-icon="more"></i></button>
+    <div id="drop" hidden>
+      <button id="export"><i data-icon="download"></i>Сохранить CSV</button>
+      <button id="hold"><i data-icon="pause"></i>Заморозить экран</button>
+      <button id="exit"><i data-icon="power"></i>Закрыть приложение</button>
+    </div>
+  </div>
+</header>
+<main>
+  <div class="titlebar">
+    <div class="headline"><h1>Положение тэга</h1><span id="tagID">ID —</span></div>
+    <div class="actions">
+      <div class="switch" aria-label="Вид измерений">
+        <button id="filtered" class="selected">С фильтром</button><button id="raw">Исходные</button>
+      </div>
+      <button class="primary" id="configure"><i data-icon="tune"></i>Настроить стенд</button>
+    </div>
+  </div>
+  <div id="notice" hidden></div>
+  <div class="workspace">
+    <section class="map" aria-label="Вид сверху">
+      <canvas id="floor" aria-label="Радиусы от якорей и расчётное положение тэга"></canvas>
+      <div class="mapTop">
+        <button id="kind" class="mapchip"></button>
+        <button class="mapchip" id="refs" title="Пунктирные окружности по лазеру"><i data-icon="circle"></i>Лазер</button>
+      </div>
+      <div class="zoom">
+        <button class="icon" id="plus" title="Приблизить" aria-label="Приблизить"><i data-icon="plus"></i></button>
+        <button class="icon" id="minus" title="Отдалить" aria-label="Отдалить"><i data-icon="minus"></i></button>
+        <button class="icon" id="fit" title="Вписать все окружности" aria-label="Вписать все окружности"><i data-icon="fit"></i></button>
+      </div>
+      <div class="mapBottom"><span id="pos"></span><span class="scale" id="ruler"></span></div>
+      <div id="empty" hidden></div>
+    </section>
+    <aside>
+      <section class="ranges">
+        <div class="row heading"><h2>Якоря</h2><span id="connected">0 / 4</span></div>
+        <div id="columns"><span>ID</span><span title="При ненулевой высоте радиус на карте равен горизонтальной проекции дальности.">Дальность</span><span>Лазер, м</span><span>Разница</span></div>
+        <div id="anchors"></div>
+        <div class="foot" id="rangefoot"></div>
+      </section>
+      <section class="chart">
+        <div class="row heading"><h2>В допуске</h2><span id="limit">±20 см</span></div>
+        <div class="score"><strong id="percent">—</strong><span id="counts"></span></div>
+        <canvas id="plot" aria-label="История отклонений от лазера в сантиметрах"></canvas>
+        <div class="foot" id="period"></div>
+      </section>
+    </aside>
+  </div>
+  <div id="playback" hidden>
+    <button class="icon" id="play" aria-label="Пуск или пауза"><i data-icon="play"></i></button>
+    <span id="passed">00:00</span><input id="seek" type="range" min="0" max="120000" step="50" value="120000" aria-label="Позиция в записи">
+    <span>02:00</span><button id="speed">1×</button>
+  </div>
+  <footer>
+    <span id="hint"></span><button id="savecsv"><i data-icon="download"></i>CSV</button>
+  </footer>
+</main>
+<dialog id="settings">
+  <form id="form">
+    <div class="row heading"><h2>Настройка стенда</h2><button class="icon" type="button" id="cancel" aria-label="Закрыть"><i data-icon="close"></i></button></div>
+    <p>Ось X направлена вправо, Y — вверх. Все размеры в метрах. В поле «Высота» укажите, насколько антенна якоря выше тэга. Для нижних якорей введите отрицательное число.</p>
+    <div class="switch modes"><button type="button" data-mode="demo">Схема</button><button type="button" data-mode="xy">По координатам</button><button type="button" data-mode="sides">По сторонам</button></div>
+    <div id="sides" hidden></div>
+    <div id="fields"></div>
+    <p id="method"></p>
+    <div class="row tolerance">
+      <label>Допуск, ± см <input inputmode="decimal" id="tol" required></label>
+      <label class="check"><input type="checkbox" id="laserOn"> Сравнивать с лазером</label>
+    </div>
+    <p class="muted">Если тэг движется, отключите сравнение или обновите лазерные замеры. В режиме записи действуют эталоны исходного теста. Настройки остаются в этом браузере.</p>
+    <div id="err" role="alert"></div>
+    <div class="row"><button id="reset" type="button">Сбросить поля</button><button class="primary" type="submit">Применить</button></div>
+  </form>
+</dialog>
+<div role="status" id="toast" hidden></div>
+<script src="/geometry.js"></script>
+<script type="module" src="/app.js"></script>
+</body>
+</html>

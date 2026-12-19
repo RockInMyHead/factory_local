@@ -23,7 +23,7 @@ async function initialize() {
     await db.query('SET search_path TO ' + namespace);
     await db.query("SET TIME ZONE 'UTC'");
     await db.query('CREATE TABLE IF NOT EXISTS sclad_migrations (version integer primary key)');
-    const migrations = { main: ['main.sql', 'product-state.sql'], audit: ['audit.sql'], memory: [] }[schema];
+    const migrations = { main: ['main.sql', 'product-state.sql', 'tracking-height.sql'], audit: ['audit.sql'], memory: [] }[schema];
     const applied = new Set((await db.query('SELECT version FROM sclad_migrations')).rows.map(row => row.version));
     for (const [index, filename] of migrations.entries()) {
       const version = index + 1;

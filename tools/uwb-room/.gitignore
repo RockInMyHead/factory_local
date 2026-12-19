@@ -1,0 +1,11 @@
+/UwbRoom.exe
+/dist-xyz/
+/host/UwbRoom.ico
+/measurements/
+__pycache__/
+*.ip
+*.key
+*.csv
+device.id
+UWB-Tag-*.html
+UWB-Tag-*.txt
